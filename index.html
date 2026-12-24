@@ -3,187 +3,142 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    
-    <title>Routine2Calendar</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <link href="styles.css" rel="stylesheet">
+    <title>Routine2Calendar: BRACU class routine to calendar</title>
+    <meta name="description" content="Pick your BRAC University sections, check for class and exam clashes, and add the whole semester to Google Calendar, Outlook or Apple Calendar.">
+    <meta property="og:title" content="Routine2Calendar">
+    <meta property="og:description" content="Build your BRACU class routine, spot clashes, and add classes and exams to your calendar.">
+    <meta name="theme-color" content="#1d4d3e">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231d4d3e'/%3E%3Cpath d='M5 6h6v9H5z' fill='%23ffe27a'/%3E%3Cpath d='M13 11h6v9h-6z' fill='%23ffb3c1'/%3E%3Cpath d='M21 17h6v9h-6z' fill='%23a9d9ff'/%3E%3C/svg%3E">
+    <link rel="preload" href="fonts/anek-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="https://usis-cdn.eniamza.com/connect.json" as="fetch" crossorigin>
+    <!-- Raise the number when these files change, so browsers do not mix an old cached file with a new page. -->
+    <link href="styles.css?v=2" rel="stylesheet">
+    <script src="calendar.js?v=2" defer></script>
+    <script src="script.js?v=2" defer></script>
 </head>
-
-
-<body class="app-body">
-    <!-- Header -->
-    <header class="app-header">
-        <div class="header-container">
-            <div class="header-content">
-                <div class="header-title">
-                    <h1>Routine2Calendar</h1>
-                </div>
-                <div class="header-actions">
-                    <button id="resetBtn" class="btn btn-reset">
-                        <i class="fas fa-refresh icon-sm mr-2"></i> 
-                        <span class="hidden sm:inline">Reset</span>
-                    </button>
-                    <button id="loadDataBtn" class="btn btn-primary">
-                        <i class="fas fa-download icon mr-2"></i> 
-                        <span class="hidden sm:inline">Load Course Data</span>
-                        <span class="sm:hidden">Load Data</span>
-                    </button>
-                </div>
-            </div>
-        </div>
+<body>
+    <header class="masthead">
+        <h1>Routine2Calendar</h1>
+        <button type="button" id="refreshBtn" class="text-button">Refresh</button>
+        <p id="feedStatus" role="status">Loading courses</p>
     </header>
 
-    <!-- Main Content -->
-    <main class="main-content">
-        <!-- Loading State -->
-        <div id="loadingState" class="state-container">
-            <div class="loading-spinner inline-block w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full mb-4"></div>
-            <p class="text-gray">Loading course data...</p>
+    <main>
+        <div class="panel">
+            <section aria-labelledby="finderTitle">
+                <h2 id="finderTitle" class="visually-hidden">Find a section</h2>
+                <label for="courseSearch">Find a course</label>
+                <input type="search" id="courseSearch" placeholder="CSE110 or its title" autocomplete="off" spellcheck="false" enterkeyhint="search">
+                <div class="filters">
+                    <select id="sectionFilter" aria-label="Section"><option value="">All sections</option></select>
+                    <select id="dayFilter" aria-label="Day"><option value="">All days</option></select>
+                </div>
+                <div class="filters">
+                    <label class="check"><input type="checkbox" id="hideFull"> Hide full</label>
+                    <label class="check"><input type="checkbox" id="hideClash"> Hide clashes</label>
+                </div>
+                <div class="result-head">
+                    <p id="resultStatus" role="status"></p>
+                    <button type="button" id="clearBtn" class="text-button" hidden>Clear search</button>
+                </div>
+                <div id="searchResults"></div>
+            </section>
+            <section id="courses" aria-labelledby="coursesTitle" hidden>
+                <div class="courses-head">
+                    <h2 id="coursesTitle" tabindex="-1">Your courses</h2>
+                    <button type="button" id="resetBtn" class="text-button">Remove all</button>
+                </div>
+                <ul id="picks" class="pick-list"></ul>
+            </section>
         </div>
 
-        <!-- Initial State -->
-        <div id="initialState" class="state-container hidden">
-            <div class="state-card">
-                <div class="initial-card">
-                    <i class="fas fa-calendar-alt text-6xl text-primary mb-6"></i>
-                    <h2 class="text-2xl font-bold text-dark mb-4">Get Started</h2>
-                    <p class="text-gray mb-6">Load BRACU course data and start building your schedule!</p>
-                    <button onclick="loadCourseData()" class="btn btn-primary btn-full">
-                        <i class="fas fa-download icon"></i> Load Course Data
-                    </button>
-                </div>
+        <section class="board" id="routine" aria-labelledby="routineTitle">
+            <div class="board-head">
+                <h2 id="routineTitle" tabindex="-1">Your routine</h2>
+                <p id="routineTotals"></p>
+                <button type="button" id="imageBtn" class="text-button" hidden>Download image</button>
+                <button type="button" id="exportBtn" class="button" hidden>Add to calendar</button>
             </div>
-        </div>
-
-        <!-- Course Selection -->
-        <div id="courseSelection" class="hidden">
-            <!-- Selected Courses -->
-            <div id="selectedCourses" class="hidden">
-                <div class="section-card">
-                    <div class="section-header">
-                        <h2 class="section-title">
-                            <i class="fas fa-check-circle icon text-success"></i> Selected Courses
-                        </h2>
-                        <div class="export-controls">
-                            <button id="exportBtn" class="btn btn-success">
-                                <i class="fas fa-calendar-plus icon mr-2"></i> Export Schedule
-                            </button>
-                        </div>
-                    </div>
-                    <div id="selectedCoursesList" class="courses-list"></div>
-                </div>
-            </div>
-
-            <div class="section-card">
-                <h2 class="section-title mb-4">
-                    <i class="fas fa-search icon text-primary"></i> Find Courses
-                </h2>
-                <div class="form-container">
-                    <div class="form-group">
-                        <input type="text" id="courseSearch" placeholder="Search course code..." 
-                               class="form-input">
-                    </div>
-                    <div class="form-group">
-                        <select id="sectionFilter" class="form-select">
-                            <option value="">All Sections</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <select id="dayFilter" class="form-select">
-                            <option value="">All Days</option>
-                        </select>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Search Results -->
-            <div id="searchResults" class="courses-grid"></div>
-        </div>
+            <div id="clashes"></div>
+            <div id="week" class="week" aria-hidden="true"></div>
+            <div id="dayList" class="visually-hidden"></div>
+            <div id="exams"></div>
+        </section>
     </main>
 
-    <!-- Course Modal -->
-    <div id="courseModal" class="modal-overlay hidden">
-        <div class="modal-content">
-            <div class="modal-body">
-                <div class="modal-header">
-                    <h3 class="modal-title">Edit Course Details</h3>
-                    <button id="closeModal" class="modal-close">
-                        <i class="fas fa-times text-xl"></i>
-                    </button>
-                </div>
-                <form id="courseForm" class="modal-form">
-                    <div class="modal-form-group">
-                        <label class="modal-label">Course Name</label>
-                        <input type="text" id="editCourseName" class="modal-input">
-                    </div>
-                    <div class="modal-form-group">
-                        <label class="modal-label">Course Title</label>
-                        <input type="text" id="editCourseTitle" class="modal-input">
-                    </div>
-                    <div class="modal-form-group">
-                        <label class="modal-label">Faculty Name</label>
-                        <input type="text" id="editFacultyName" class="modal-input">
-                    </div>
-                    <div class="modal-form-group">
-                        <label class="modal-label">Room Number</label>
-                        <input type="text" id="editRoomNumber" class="modal-input">
-                    </div>
-                    <div class="modal-form-group">
-                        <label class="modal-label">Instructor Email</label>
-                        <input type="email" id="editInstructorEmail" class="modal-input">
-                    </div>
-                    <div class="modal-form-group">
-                        <label class="modal-label">Event Type</label>
-                        <select id="editEventType" class="modal-select">
-                            <option value="normal">Normal Class</option>
-                            <option value="lab">Lab</option>
-                            <option value="exam">Exam</option>
-                        </select>
-        </div>
-        <div class="modal-form-group">
-            <label class="modal-label" for="editNotificationTime">
-                Notification Time
-            </label>
-            <select id="editNotificationTime" class="modal-select">
-                <option value="0">At event time</option>
+    <div id="bottomBar" class="bottom-bar" hidden>
+        <a href="#routine" id="barTotals"></a>
+        <button type="button" id="barExportBtn" class="button">Add to calendar</button>
+    </div>
+
+    <footer>
+        <p>Made by <a href="https://github.com/badhon495" target="_blank" rel="noopener noreferrer">badhon495</a> for BRACU students. Course data from eniamza. Not an official BRAC University site.</p>
+    </footer>
+
+    <dialog id="editDialog" aria-labelledby="editTitle">
+        <form id="editForm" method="dialog">
+            <h2 id="editTitle">Edit course</h2>
+            <label for="editName">Name in calendar</label>
+            <input type="text" id="editName" required>
+            <label for="editCourseTitle">Course title</label>
+            <input type="text" id="editCourseTitle">
+            <label for="editFaculty">Faculty</label>
+            <input type="text" id="editFaculty">
+            <label for="editRoom">Room</label>
+            <input type="text" id="editRoom">
+            <label for="editEmail">Faculty email (optional)</label>
+            <input type="email" id="editEmail">
+            <label for="editReminder">Reminder</label>
+            <select id="editReminder">
+                <option value="">No reminder</option>
+                <option value="0">At start time</option>
                 <option value="5">5 minutes before</option>
-                <option value="10" selected>10 minutes before</option>
+                <option value="10">10 minutes before</option>
                 <option value="15">15 minutes before</option>
                 <option value="30">30 minutes before</option>
                 <option value="60">1 hour before</option>
                 <option value="120">2 hours before</option>
                 <option value="1440">1 day before</option>
             </select>
-                    </div>
-                    <div class="modal-actions">
-                        <button type="submit" class="btn btn-primary btn-flex">
-                            Save Changes
-                        </button>
-                        <button type="button" id="cancelEdit" class="btn btn-secondary btn-flex">
-                            Cancel
-                        </button>
-                    </div>
-                </form>
+            <div class="dialog-actions">
+                <button type="button" class="button quiet" data-close>Cancel</button>
+                <button type="submit" class="button">Save changes</button>
             </div>
-        </div>
-    </div>
+        </form>
+    </dialog>
 
-    <!-- Footer -->
-    <footer class="app-footer">
-        <div class="footer-container">
-            <div class="footer-content">
-                <p class="footer-text">
-                    Made with ❤️ by 
-                    <a href="https://github.com/badhon495" target="_blank" rel="noopener noreferrer" class="footer-link">
-                        badhon495
-                    </a> 
-                    for BRACU students
-                </p>
-            </div>
-        </div>
-    </footer>
+    <dialog id="exportDialog" aria-labelledby="exportTitle">
+        <h2 id="exportTitle">Add to calendar</h2>
+        <p id="exportSummary"></p>
+        <div id="exportWarnings"></div>
 
-    <script src="script.js"></script>
+        <button type="button" id="downloadBtn" class="button wide">Download calendar file (.ics)</button>
+        <p class="hint">Adds everything at once, reminders included. Works with Google, Outlook and Apple Calendar.</p>
+        <details id="importHelp">
+            <summary>How to import the file</summary>
+            <dl>
+                <dt>Google Calendar</dt>
+                <dd>On a computer, open calendar.google.com, then Settings, then Import &amp; export. Choose the file and press Import.</dd>
+                <dt>Outlook</dt>
+                <dd>File, then Open &amp; Export, then Import/Export. Choose "Import an iCalendar (.ics) file".</dd>
+                <dt>Apple Calendar</dt>
+                <dd>Open the downloaded file and confirm.</dd>
+            </dl>
+        </details>
+
+        <h3>Or add them to Google Calendar one by one</h3>
+        <p class="hint">Each event opens in its own tab, and you press Save there. Google uses your default reminder.</p>
+        <button type="button" id="openTabsBtn" class="button quiet wide"></button>
+        <p id="tabStatus" class="notice" role="status" hidden></p>
+        <ul id="googleLinks" class="google-links"></ul>
+
+        <div class="dialog-actions">
+            <button type="button" id="copyBtn" class="text-button">Copy routine as text</button>
+            <button type="button" class="button quiet" data-close>Close</button>
+        </div>
+        <p id="exportStatus" class="hint" role="status"></p>
+    </dialog>
+
+    <div id="toast" class="toast" role="status"></div>
 </body>
 </html>
