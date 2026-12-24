@@ -1,179 +1,120 @@
-# Routine2Calendar - BRACU Schedule to Calendar 📅
+<div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Website](https://img.shields.io/website?url=https%3A//badhon495.github.io/Routine2Calendar/)](https://badhon495.github.io/Routine2Calendar/)
+<img src="favicon.svg" alt="" width="88">
+
+# Routine2Calendar
+
 ![HTML5](https://img.shields.io/badge/HTML5-E34F26?style=flat-square&logo=html5&logoColor=white)
-![CSS3](https://img.shields.io/badge/CSS3-1572B6?style=flat-square&logo=css3&logoColor=white)
+![CSS3](https://img.shields.io/badge/CSS3-1572B6?style=flat-square&logo=css&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ES6+-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
-![TailwindCSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=flat-square&logo=tailwind-css&logoColor=white)
 
-Convert your BRAC University class schedule to Google Calendar with ease! BRACU doesn't allow direct calendar integration, so we built this free tool for students to export their routine to any calendar app.
+Plan your BRAC University class routine and put the whole semester in your calendar.
 
-## 🚀 Features
-
-- **📱 Mobile-First Design** - Works perfectly on all devices
-- **📅 Multiple Export Options** - ICS files, Google Calendar, and text format
-- **🔔 Custom Reminders** - Set notification times for your classes
-- **⚡ Real-Time Data** - Always up-to-date with BRACU course information
-- **🧪 Lab Support** - Separate handling for lab sessions
-- **🎨 Modern UI** - Clean, intuitive interface using Tailwind CSS
-- **🌐 PWA Ready** - Install as a mobile/desktop app
-- **♿ Accessible** - Screen reader friendly with ARIA labels
-
-## 🎯 Quick Start
-
-1. **Visit the Website**: [https://badhon495.github.io/Routine2Calendar/](https://badhon495.github.io/Routine2Calendar/)
-2. **Load Course Data**: Click "Load Course Data" to fetch BRACU courses
-3. **Search & Select**: Find your courses using the search and filters
-4. **Customize**: Edit course details if needed
-5. **Export**: Choose your preferred calendar format and export!
-
-A modern, responsive web application that allows BRAC University students to search, select, and export their class schedules directly to Calendar with just a few clicks. Never worry about missing classes or exams again!
+[Live site](https://badhon495.github.io/Routine2Calendar/) · [Screenshots](#screenshots) · [Features](#features) · [Run it locally](#run-it-locally)
 
 </div>
 
+![A weekly routine with four courses, next to the search results for CSE230](screenshots/routine.png)
 
-## Getting Started
+## Screenshots
 
-1. Clone or download the repository:
+The export window, and the routine on a phone:
+
+<p>
+  <img src="screenshots/export.png" alt="The export window, with the calendar file button and a list of Google Calendar links" width="70%">
+  <img src="screenshots/phone.png" alt="The same routine on a phone" width="20%">
+</p>
+
+## Features
+
+### Plan your routine
+
+- **Search** by course code or title, and filter by section or day.
+- **See it all before you add it:** class time, room, faculty, seats and exam dates.
+- **Clashes:** see class and exam clashes, or hide every section that clashes with your routine.
+- **Labs:** add the class and lab together, or only one of them.
+- **Switch sections** of the same course in one click, and undo any change.
+- **Edit** a course's name, title, room, faculty or reminder.
+
+### Take it with you
+
+- **One calendar file** (`.ics`) for Google Calendar, Outlook or Apple Calendar. It has the listed classes, labs, midterms and finals, with reminders.
+- **Google Calendar tabs:** or open each event in its own tab and save them one by one.
+- **Image:** download the routine as a picture.
+- **Text and print:** copy the routine as text, or print it.
+
+### Keep it up to date
+
+- **No account.** Your courses are saved in your browser.
+- **Changes are pointed out.** If the university changes a time, room, faculty or exam date, the site tells you what changed.
+- **Works when the course server is down.** After the first visit, the last downloaded course list is still there.
+
+## Run it locally
+
+You need a modern browser and an internet connection for the course list. There is nothing to install or build.
+
+1. Get the code:
+
    ```bash
    git clone https://github.com/badhon495/Routine2Calendar.git
-    cd Routine2Calendar
-    ```
-2. Open `index.html` in your web browser
+   cd Routine2Calendar
+   ```
+
+2. Open `index.html` in your browser.
+
+To run it from a local server instead, which is closer to the real site, use Python 3:
+
+```bash
+python3 -m http.server 8123 --bind 127.0.0.1
+```
+
+Then open <http://localhost:8123>. On Windows, the command may be `python` instead of `python3`. Press Ctrl+C to stop the server.
+
+## Run the tests
+
+The tests need [Node.js](https://nodejs.org) 18 or newer, and no packages:
+
+```bash
+node --test
+```
+
+## Project files
+
+| File | What it does |
+|---|---|
+| `index.html` | The page |
+| `styles.css` | The design |
+| `script.js` | Search, the weekly routine, editing, export and the image |
+| `calendar.js` | Reads the course list, finds clashes and builds calendar events |
+| `calendar.test.js` | Tests for `calendar.js` |
+| `favicon.svg` | The logo |
+| `fonts/` | The Anek Latin font and its license |
+
+If you change `styles.css`, `script.js` or `calendar.js`, raise the `?v=` number for them in `index.html`, so visitors do not keep an old copy.
+
+## Good to know
+
+- The course list has no holidays, so weekly classes also appear on those days. Delete them in your calendar.
+- Some sections have no class time or exam date yet. The site names them before you export.
+- Google Calendar tabs use your own default reminder. Only the calendar file carries the reminders you set here.
+- If your browser blocks the Google Calendar tabs, allow pop-ups for the site, or use the link for each event.
 
 ## Special Thanks
+
 - **eniamza**: For providing the course data API
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome! Please run the tests, then feel free to submit a Pull Request.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details. The Anek Latin font in `fonts/` is licensed under the [SIL Open Font License](fonts/OFL.txt).
+
+This is not an official BRAC University site.
 
 ---
 
 <div align="center">
   <p>⭐ Star this repo if you found it helpful!</p>
-</div>
-
-## 📖 How to Use
-
-### Step 1: Load Course Data
-Click the "Load Course Data" button to fetch the latest course information from BRACU.
-
-### Step 2: Find Your Courses
-- Use the search bar to find courses by code (e.g., "CSE110")
-- Filter by section or day of the week
-- Browse through the available courses
-
-### Step 3: Add Courses
-- Click "Add Course" for regular classes
-- Click "Add Lab Only" for lab sessions only
-- Selected courses will appear in the "Selected Courses" section
-
-### Step 4: Customize (Optional)
-- Click the edit button on any selected course
-- Modify course name, instructor, room, or email
-- Set the event type (Normal, Lab, Exam)
-
-### Step 5: Set Reminders
-Choose when you want to be reminded about your classes:
-- At event time
-- 5, 10, 15, or 30 minutes before
-- 1 or 2 hours before
-- 1 day before
-
-### Step 6: Export Your Schedule
-Choose from three export options:
-
-#### 📁 Download ICS File (Recommended)
-- Works with all calendar apps
-- Includes all course details and reminders
-- Simply download and import to your calendar
-
-#### 🌐 Google Calendar Export
-- Creates individual events in Google Calendar
-- Opens multiple tabs (one per class session)
-- Manual reminder setup required
-
-#### 📋 Copy Schedule Text
-- Formatted text version of your schedule
-- Perfect for sharing or printing
-
-## 🛠 Technical Details
-
-### Built With
-- **Frontend**: Vanilla JavaScript, HTML5, CSS3
-- **Styling**: Tailwind CSS
-- **Icons**: Font Awesome
-- **PWA**: Service Worker, Web App Manifest
-- **Performance**: Document fragments, debounced search, cached data
-
-### Browser Support
-- Chrome 80+
-- Firefox 75+
-- Safari 13+
-- Edge 80+
-
-### Performance Features
-- ⚡ Optimized DOM manipulation with document fragments
-- 🔍 Debounced search with 150ms delay
-- 💾 Cached data processing for faster filtering
-- 📱 Mobile-optimized touch targets
-- 🚀 Lazy loading of non-critical resources
-
-## 🔒 Privacy & Security
-
-- **No Data Collection**: We don't store any personal information
-- **Local Storage Only**: Your selections are saved locally in your browser
-- **No Tracking**: No analytics or tracking scripts
-- **HTTPS**: Secure connection for all data transfers
-- **Open Source**: Full transparency of the codebase
-
-## 🌟 Why This Tool Exists
-
-BRAC University's course registration system doesn't provide calendar integration, making it difficult for students to:
-- Keep track of their class schedules
-- Set up calendar reminders
-- Share schedules with study groups
-- Integrate with personal time management tools
-
-This tool solves these problems by providing a seamless way to export BRACU schedules to any calendar application.
-
-## 📱 Progressive Web App (PWA)
-
-Routine2Calendar can be installed as an app on your device:
-
-### On Mobile (Android/iOS):
-1. Open the website in your browser
-2. Tap the browser menu
-3. Select "Add to Home Screen" or "Install App"
-
-### On Desktop:
-1. Look for the install icon in your browser's address bar
-2. Click it and follow the prompts
-3. The app will be installed and can be launched like any other application
-
-## 📊 SEO & Performance
-
-This project is optimized for search engines and performance:
-
-- **Core Web Vitals**: Optimized for Google's Core Web Vitals
-- **Structured Data**: Rich snippets with JSON-LD
-- **Meta Tags**: Comprehensive social media and SEO meta tags
-- **Sitemap**: XML sitemap for search engines
-- **PWA**: Progressive Web App capabilities
-- **Performance**: Optimized loading and caching strategies
-
----
-
-<div align="center">
-
-**Made with ❤️ for BRACU students**
-
-[🌐 Website](https://badhon495.github.io/Routine2Calendar/) • [📺 Tutorial](https://youtu.be/hRn2nGcy0RQ) • [🐛 Report Bug](https://github.com/badhon495/Routine2Calendar/issues) • [✨ Request Feature](https://github.com/badhon495/Routine2Calendar/issues)
-
 </div>

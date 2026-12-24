@@ -1,1543 +1,841 @@
-// Global variables
-let courseData = [];
-let selectedCourses = [];
-let currentEditingCourse = null;
-let isAppInitialized = false;
+// Page behaviour. Course data and calendar rules live in calendar.js.
 
-// Wait for all resources to load before initializing
-function waitForDOMAndResources() {
-    return new Promise((resolve) => {
-        if (document.readyState === 'complete') {
-            resolve();
-        } else {
-            window.addEventListener('load', resolve);
-        }
-    });
+const FEED_URL = 'https://usis-cdn.eniamza.com/connect.json';
+const PAGE_SIZE = 20;
+// Class start times on the standard BRACU routine, in minutes.
+const SLOTS = [480, 570, 660, 750, 840, 930, 1020];
+
+let sections = [];
+let sectionsById = new Map();
+let picks = [];
+let fetchedAt = 0;
+let resultLimit = PAGE_SIZE;
+let editing = null;
+let previewId = null;
+let freshId = null;
+let searchTexts = new Map();
+let toastTimer;
+
+const squash = text => text.toLowerCase().replace(/[\s-]+/g, '');
+const $ = id => document.getElementById(id);
+// Skips the DOM when nothing changed. Besides the time saved, a background refresh
+// then cannot swap a button between the press and the release of a click.
+const drawn = new Map();
+function draw(id, html) {
+    if (drawn.get(id) === html) return;
+    drawn.set(id, html);
+    $(id).innerHTML = html;
+}
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const shortDate = date => formatDate(date).replace(/ \d{4}$/, '');
+const toMinutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+const currentCourses = () => picks.map(p => resolvePick(p, sectionsById));
+const hasPick = (id, kind) => picks.some(p => p.id === id && p.kind === kind);
+const byNumber = new Intl.Collator('en', { numeric: true }).compare;
+const whenIdle = window.requestIdleCallback || (task => setTimeout(task, 200));
+const missingParts = s => (s.lab ? ['class', 'lab'] : ['class']).filter(kind => !hasPick(s.id, kind));
+
+// ---------- Storage ----------
+
+function readStore(key) {
+    try {
+        return JSON.parse(localStorage.getItem(key));
+    } catch {
+        return null;
+    }
 }
 
-// Initialize the application
-document.addEventListener('DOMContentLoaded', async function() {
-    // Wait for DOM and all resources to be ready
-    await waitForDOMAndResources();
-    
-    // Prevent multiple initializations
-    if (isAppInitialized) {
-        return;
-    }
-    
-    // Ensure all required elements exist
-    if (!verifyRequiredElements()) {
-        console.error('Required DOM elements not found. Retrying in 100ms...');
-        setTimeout(() => {
-            document.dispatchEvent(new Event('DOMContentLoaded'));
-        }, 100);
-        return;
-    }
-    
-    isAppInitialized = true;
-    
-    // Hide initial loading screen
-    const loadingScreen = document.getElementById('initialLoadingScreen');
-    if (loadingScreen) {
-        loadingScreen.classList.add('hidden');
-    }
-    
-    // Show body content
-    document.body.classList.add('loaded');
-    
-    initializeApp();
-    setupEventListeners();
-    loadFromLocalStorage();
-});
-
-// Verify all required DOM elements exist
-function verifyRequiredElements() {
-    const requiredElements = [
-        'loadDataBtn',
-        'resetBtn', 
-        'courseSearch',
-        'sectionFilter',
-        'dayFilter',
-        'exportBtn',
-        'closeModal',
-        'cancelEdit',
-        'courseForm',
-        'courseModal',
-        'loadingState',
-        'initialState',
-        'courseSelection'
-    ];
-    
-    return requiredElements.every(id => {
-        const element = document.getElementById(id);
-        if (!element) {
-            console.warn(`Required element not found: ${id}`);
-            return false;
-        }
+function writeStore(key, value) {
+    try {
+        localStorage.setItem(key, JSON.stringify(value));
         return true;
-    });
-}
-
-function initializeApp() {
-    // Show initial state
-    showInitialState();
-    
-    // Disable browser-specific popup behaviors
-    window.addEventListener('beforeunload', function(e) {
-        // Only show confirmation if user has selected courses
-        if (selectedCourses.length > 0) {
-            const message = 'You have unsaved changes. Are you sure you want to leave?';
-            e.returnValue = message;
-            return message;
-        }
-    });
-}
-
-function setupEventListeners() {
-    try {
-        // Load data button
-        const loadDataBtn = document.getElementById('loadDataBtn');
-        if (loadDataBtn) {
-            loadDataBtn.addEventListener('click', loadCourseData);
-        }
-        
-        // Reset button
-        const resetBtn = document.getElementById('resetBtn');
-        if (resetBtn) {
-            resetBtn.addEventListener('click', resetApplication);
-        }
-        
-        // Search and filter elements
-        const courseSearch = document.getElementById('courseSearch');
-        const sectionFilter = document.getElementById('sectionFilter');
-        const dayFilter = document.getElementById('dayFilter');
-        
-        if (courseSearch) {
-            courseSearch.addEventListener('input', filterCourses);
-        }
-        if (sectionFilter) {
-            sectionFilter.addEventListener('change', performFilter);
-        }
-        if (dayFilter) {
-            dayFilter.addEventListener('change', performFilter);
-        }
-        
-        // Export button
-        const exportBtn = document.getElementById('exportBtn');
-        if (exportBtn) {
-            exportBtn.addEventListener('click', showExportOptions);
-        }
-        
-        // Modal controls
-        const closeModal = document.getElementById('closeModal');
-        const cancelEdit = document.getElementById('cancelEdit');
-        const courseForm = document.getElementById('courseForm');
-        const courseModal = document.getElementById('courseModal');
-        
-        if (closeModal) {
-            closeModal.addEventListener('click', closeModalHandler);
-        }
-        if (cancelEdit) {
-            cancelEdit.addEventListener('click', closeModalHandler);
-        }
-        if (courseForm) {
-            courseForm.addEventListener('submit', saveCourseEdit);
-        }
-        if (courseModal) {
-            courseModal.addEventListener('click', function(e) {
-                if (e.target === courseModal) {
-                    closeModalHandler();
-                }
-            });
-        }
-    } catch (error) {
-        console.error('Error setting up event listeners:', error);
+    } catch {
+        return false;
     }
 }
 
-// Helper functions for new API format
-function getDepartmentFromCode(courseCode) {
-    if (!courseCode) return 'Unknown';
-    
-    const prefix = courseCode.replace(/[0-9]/g, '');
-    return prefix || 'Unknown';
+// Saves, then reports either the result or that nothing was stored.
+function savePicks(message, undo) {
+    const stored = writeStore('r2c.picks', picks);
+    showToast(stored ? message : `${message}. Your browser blocked saving, so this is lost when you close the page.`, undo);
 }
 
-function formatScheduleFromAPI(preRegSchedule) {
-    if (!preRegSchedule) return '';
-    
-    // Convert format like "SUNDAY(8:00 AM-9:20 AM-10B-18C)\nTUESDAY(8:00 AM-9:20 AM-10B-18C)"
-    // to old format like "Sunday(08:00 AM-09:20 AM-UB0000),Tuesday(08:00 AM-09:20 AM-UB0000)"
-    return preRegSchedule
-        .split('\n')
-        .map(daySchedule => {
-            const match = daySchedule.match(/(\w+)\((.+)\)/);
-            if (match) {
-                const [, day, timeRoom] = match;
-                // Capitalize first letter only
-                const formattedDay = day.charAt(0).toUpperCase() + day.slice(1).toLowerCase();
-                return `${formattedDay}(${timeRoom})`;
-            }
-            return daySchedule;
-        })
-        .join(',');
+// Runs once there is course data to match the old saved courses against.
+function migrateStorage() {
+    // Left behind by the old site: its course cache and page view logs.
+    Object.keys(localStorage).filter(key => key.startsWith('courseData') || key.startsWith('r2c_'))
+        .forEach(key => localStorage.removeItem(key));
+    const old = readStore('selectedCourses');
+    if (old) {
+        if (picks.length === 0) picks = migrateOldPicks(old, sectionsById);
+        // Keep the old copy until the new one is really stored.
+        if (!writeStore('r2c.picks', picks)) return;
+    }
+    localStorage.removeItem('selectedCourses');
 }
 
-async function loadCourseData() {
-    showLoading();
-    
+// ---------- Loading ----------
+
+function useSections(list, time) {
+    // Sorted once here, so searching only has to filter.
+    sections = list.sort((a, b) => byNumber(a.code, b.code) || byNumber(a.section, b.section));
+    sectionsById = new Map(list.map(s => [s.id, s]));
+    searchTexts = new Map(list.map(s => [s.id, [s.code, s.title, s.lab?.code || '', s.lab?.title || ''].map(squash).join('\n')]));
+    fetchedAt = time;
     try {
-        // Fetch main course data
-        const response = await fetch('https://usis-cdn.eniamza.com/connect.json');
-        const data = await response.json();
-        
-        // Fetch course titles from the new endpoint
-        const titleResponse = await fetch('https://usis-cdn.eniamza.com/usisdump.json');
-        const titleData = await titleResponse.json();
-        
-        // Create a map of course codes to course titles
-        const courseTitleMap = {};
-        titleData.forEach(course => {
-            if (course.courseCode && course.courseTitle) {
-                courseTitleMap[course.courseCode] = course.courseTitle;
-            }
-        });
-        
-        courseData = data.map(course => {
-            const mappedTitle = courseTitleMap[course.courseCode];
-            const classSchedule = formatScheduleFromAPI(course.preRegSchedule);
-            const classLabSchedule = formatScheduleFromAPI(course.preRegLabSchedule || '');
-            
-            // Pre-compute searchable strings and schedule days
-            const courseTitle = mappedTitle || course.courseCode;
-            const searchableCode = course.courseCode.toLowerCase();
-            const searchableTitle = courseTitle.toLowerCase();
-            
-            // Extract and cache schedule days
-            const scheduleDays = extractScheduleDays(classSchedule);
-            
-            return {
-                id: course.sectionId,
-                courseCode: course.courseCode,
-                courseTitle: courseTitle,
-                empName: course.faculties || 'TBA',
-                empShortName: course.faculties || 'TBA',
-                deptName: getDepartmentFromCode(course.courseCode),
-                classSchedule: classSchedule,
-                classLabSchedule: classLabSchedule,
-                courseCredit: course.courseCredit,
-                availableSeat: course.capacity - course.consumedSeat,
-                totalFillupSeat: course.consumedSeat,
-                defaultSeatCapacity: course.capacity,
-                courseDetails: `${course.sectionName} - ${course.roomName}`,
-                preRequisiteCourses: course.prerequisiteCourses || '',
-                dayNo: 0,
-                sectionName: course.sectionName,
-                roomName: course.roomName,
-                academicDegree: course.academicDegree,
-                labName: course.labName || null,
-                labRoomName: course.labRoomName || null,
-                // Cached data for performance
-                _searchableCode: searchableCode,
-                _searchableTitle: searchableTitle,
-                _scheduleDays: scheduleDays
-            };
-        });
-        
-        populateFilters();
-        showCourseSelection();
-        displayCourses();
-        
-        // Save to localStorage with timestamp
-        localStorage.setItem('courseData', JSON.stringify(courseData));
-        localStorage.setItem('courseDataTimestamp', Date.now().toString());
-        
+        migrateStorage();
+    } catch (error) {
+        console.error('Could not migrate saved courses:', error);
+    }
+
+    const days = new Set(list.flatMap(s => [...s.meetings, ...(s.lab?.meetings || [])].map(m => m.day)));
+    const selected = $('dayFilter').value;
+    $('dayFilter').innerHTML = '<option value="">All days</option>' + DAYS.filter(d => days.has(d))
+        .map(d => `<option value="${d}">${DAY_LABELS[d]}</option>`).join('');
+    $('dayFilter').value = days.has(selected) ? selected : '';
+}
+
+function semesterName() {
+    const start = sections.find(s => s.startDate)?.startDate;
+    if (!start) return 'Current semester';
+    const month = Number(start.slice(5, 7));
+    return `${month < 5 ? 'Spring' : month < 9 ? 'Summer' : 'Fall'} ${start.slice(0, 4)}`;
+}
+
+function fetchedText() {
+    const date = new Date(fetchedAt);
+    const time = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return date.toDateString() === new Date().toDateString()
+        ? time
+        : `${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+async function refreshSections() {
+    $('refreshBtn').disabled = true;
+    $('feedStatus').textContent = sections.length ? `${semesterName()}. Checking seats` : 'Loading courses';
+    try {
+        const response = await fetch(FEED_URL, { signal: AbortSignal.timeout?.(30000) });
+        if (!response.ok) throw new Error(`Course feed answered ${response.status}`);
+        useSections(readSections(await response.json()), Date.now());
+        // A full or blocked store only costs the offline copy, so the page carries on.
+        // It is about 1 MB, so it waits until the page is drawn.
+        whenIdle(() => writeStore('r2c.sections', { fetchedAt, sections }));
+        $('feedStatus').textContent = `${semesterName()}. Seats checked ${fetchedText()}`;
     } catch (error) {
         console.error('Error loading course data:', error);
-        showNotification('Failed to load course data. Please check your internet connection and try again.', 'error');
-        showInitialStateReady(); // Show manual reload option on error
+        $('feedStatus').textContent = sections.length
+            ? `Could not refresh. Showing seats from ${fetchedText()}`
+            : 'Could not load courses. Check your connection, then press Refresh.';
+    } finally {
+        $('refreshBtn').disabled = false;
+        render();
+        if ($('exportDialog').open) renderExport();
     }
 }
 
-function populateFilters() {
-    populateDayFilter();
-    // Section filter will be populated dynamically based on search
-    populateSectionFilter([]);
+// ---------- Search ----------
+
+function findSections(courses) {
+    const term = squash($('courseSearch').value);
+    const day = $('dayFilter').value;
+    const matches = !term ? sections : sections.filter(s => searchTexts.get(s.id).includes(term));
+
+    // Offer only sections that exist in the results; a choice that no longer exists falls back to all.
+    const names = [...new Set((term ? matches : []).map(s => s.section))].sort(byNumber);
+    const chosen = names.includes($('sectionFilter').value) ? $('sectionFilter').value : '';
+    const options = '<option value="">All sections</option>' +
+        names.map(n => `<option value="${esc(n)}">Section ${esc(n)}</option>`).join('');
+    // Replacing the options closes an open list, so only do it when they differ.
+    if ($('sectionFilter').dataset.names !== names.join()) $('sectionFilter').innerHTML = options;
+    $('sectionFilter').dataset.names = names.join();
+    $('sectionFilter').value = chosen;
+    $('sectionFilter').disabled = names.length === 0;
+
+    if (!term && !day) return null;
+    const found = matches
+        .filter(s => !chosen || s.section === chosen)
+        .filter(s => !day || [...s.meetings, ...(s.lab?.meetings || [])].some(m => m.day === day))
+        .filter(s => !$('hideFull').checked || !isFull(s))
+        .filter(s => !$('hideClash').checked || clashesWith(s, courses).length === 0);
+    // Codes that begin with the search text come before matches inside a title.
+    const startsWithTerm = s => searchTexts.get(s.id).startsWith(term);
+    return [...found.filter(startsWithTerm), ...found.filter(s => !startsWithTerm(s))];
 }
 
-function populateSectionFilter(filteredCourses) {
-    const sectionFilter = document.getElementById('sectionFilter');
-    const currentSelection = sectionFilter.value;
-    
-    // Use Set for O(1) lookup and automatic deduplication
-    const sectionsSet = new Set();
-    filteredCourses.forEach(course => sectionsSet.add(course.sectionName));
-    const sections = Array.from(sectionsSet).sort();
-    
-    // Only update if sections changed to avoid unnecessary DOM updates
-    const currentOptions = Array.from(sectionFilter.options).slice(1).map(option => option.value);
-    if (JSON.stringify(currentOptions) === JSON.stringify(sections)) {
-        return; // No change needed, exit early
-    }
-    
-    // Build new options
-    const fragment = document.createDocumentFragment();
-    const allOption = document.createElement('option');
-    allOption.value = '';
-    allOption.textContent = 'All Sections';
-    fragment.appendChild(allOption);
-    
-    sections.forEach(section => {
-        const option = document.createElement('option');
-        option.value = section;
-        option.textContent = `Section ${section}`;
-        fragment.appendChild(option);
-    });
-    
-    // Replace all options at once
-    sectionFilter.innerHTML = '';
-    sectionFilter.appendChild(fragment);
-    
-    // Restore selection if it still exists
-    if (sections.includes(currentSelection)) {
-        sectionFilter.value = currentSelection;
-    }
+const isFull = s => s.capacity !== null && s.taken !== null && s.taken >= s.capacity;
+
+function seatText(s) {
+    if (s.capacity === null || s.taken === null) return 'Seats not listed';
+    if (s.capacity === 0) return 'No seats offered';
+    if (isFull(s)) return `Full (${plural(s.capacity, 'seat')})`;
+    return `${s.capacity - s.taken} of ${s.capacity} seats left`;
 }
 
-function populateDayFilter() {
-    const dayFilter = document.getElementById('dayFilter');
-    const days = new Set();
-    
-    // Use cached schedule days instead of parsing each time
-    courseData.forEach(course => {
-        if (course._scheduleDays) {
-            course._scheduleDays.forEach(day => days.add(day));
-        }
-    });
-    
-    const sortedDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-        .filter(day => days.has(day));
-    
-    // Build options using fragment
-    const fragment = document.createDocumentFragment();
-    
-    const allOption = document.createElement('option');
-    allOption.value = '';
-    allOption.textContent = 'All Days';
-    fragment.appendChild(allOption);
-    
-    sortedDays.forEach(day => {
-        const option = document.createElement('option');
-        option.value = day;
-        option.textContent = day;
-        fragment.appendChild(option);
-    });
-    
-    dayFilter.innerHTML = '';
-    dayFilter.appendChild(fragment);
+// Clashes this section would add. Other sections of the same course are skipped: the student is choosing between them.
+function clashesWith(section, courses) {
+    const others = courses.filter(c => c.code !== section.code);
+    if (others.length === 0) return [];
+    const added = missingParts(section).map(kind => resolvePick({ id: section.id, kind, edits: {} }, sectionsById));
+    return added.flatMap(a => others.flatMap(c => findClashes([a, c])));
 }
 
-// Debounce search to improve performance
-let searchTimeout;
-function filterCourses() {
-    clearTimeout(searchTimeout);
-    searchTimeout = setTimeout(() => {
-        performFilter();
-    }, 150);
+const examFacts = s => (s.mid || s.final ? [['Midterm', s.mid], ['Final', s.final]]
+    .map(([type, e]) => `<span>${type} ${e ? `${shortDate(e.date)}, ${formatTime(e.start)}` : 'not listed'}</span>`).join('') : '<span>No exam date listed</span>');
+
+function sectionRow(s, courses, showExams) {
+    const missing = missingParts(s);
+    const clash = clashesWith(s, courses)[0];
+    const verb = replacedPicks(picks, s, missing, sectionsById).length ? 'Switch' : 'Add';
+    const label = `${s.code} section ${s.section}`;
+    const button = missing.length === 0
+        ? `<button type="button" id="add-${esc(s.id)}" class="button remove" data-drop="${esc(s.id)}" aria-label="Remove ${esc(label)}">Remove</button>`
+        : `<button type="button" id="add-${esc(s.id)}" class="button quiet" data-add="${esc(s.id)}" data-kinds="${missing.join(' ')}" aria-label="${verb}${missing.length === 1 && s.lab ? ` ${missing[0]}` : ''}${verb === 'Switch' ? ' to' : ''} ${esc(label)}">${
+            verb}${s.lab && missing.length === 1 ? ` ${missing[0]}` : ''}</button>`;
+
+    return `
+        <li class="section-row${isFull(s) ? ' full' : ''}" data-preview="${esc(s.id)}">
+            <span class="section-no">${esc(s.section).replace(/\s*(\(.*)/, ' <small>$1</small>')}</span>
+            <div>
+                <p class="section-time">${esc(formatMeetings(s.meetings)) || 'No class time listed'}</p>
+                <p class="facts"><span>${esc(s.room || 'No room yet')}</span><span>${esc(s.faculty || 'Faculty not assigned')}</span><span>${seatText(s)}</span></p>
+                ${s.lab ? `<p class="facts"><span>Lab ${esc(formatMeetings(s.lab.meetings)) || 'time not listed'}</span><span>${esc(s.lab.room || 'No room yet')}</span></p>` : ''}
+                ${showExams ? `<p class="facts">${examFacts(s)}</p>` : ''}
+                ${clash ? `<p class="clash-text">Clash: ${esc(clash.text)}</p>` : ''}
+                ${s.lab && missing.length === 2 ? `<p class="only"><button type="button" id="class-${esc(s.id)}" class="text-button" data-add="${esc(s.id)}" data-kinds="class" aria-label="Add class only, ${esc(label)}">Class only</button><button type="button" id="lab-${esc(s.id)}" class="text-button" data-add="${esc(s.id)}" data-kinds="lab" aria-label="Add lab only, ${esc(label)}">Lab only</button></p>` : ''}
+            </div>
+            ${button}
+        </li>`;
 }
 
-function performFilter() {
-    const searchTerm = document.getElementById('courseSearch').value.toLowerCase().trim();
-    const selectedSection = document.getElementById('sectionFilter').value;
-    const selectedDay = document.getElementById('dayFilter').value;
-    
-    let filteredCourses = courseData;
-    
-    // Use cached searchable strings
-    if (searchTerm) {
-        filteredCourses = filteredCourses.filter(course => 
-            course._searchableCode.includes(searchTerm) ||
-            course._searchableTitle.includes(searchTerm)
-        );
+function renderResults(courses) {
+    const found = sections.length ? findSections(courses) : null;
+    $('clearBtn').hidden = !found;
+    // The course list and the results share one place: search to add, clear to manage.
+    $('courses').hidden = Boolean(found) || courses.length === 0;
+    if (!found) {
+        $('resultStatus').textContent = sections.length
+            ? 'Type a course code to see its sections, times and seats.'
+            : $('feedStatus').textContent;
+        draw('searchResults', '');
+        return;
     }
-    
-    // Update section filter based on search results
-    if (searchTerm) {
-        populateSectionFilter(filteredCourses);
+    if (found.length === 0) {
+        $('resultStatus').textContent = $('hideFull').checked || $('hideClash').checked
+            ? 'No section matches. Untick "Hide full" or "Hide clashes" to see more.'
+            : 'No section matches. Check the course code, or clear the section and day filters.';
+        draw('searchResults', '');
+        return;
     }
-    
-    // Filter by section
-    if (selectedSection) {
-        filteredCourses = filteredCourses.filter(course => course.sectionName === selectedSection);
-    }
-    
-    // Filter by day using cached data
-    if (selectedDay) {
-        filteredCourses = filteredCourses.filter(course => course._scheduleDays?.includes(selectedDay));
-    }
-    
-    displayCourses(filteredCourses);
-}
 
-// Optimized display with document fragments for better performance
-function displayCourses(courses = courseData) {
-    const searchResults = document.getElementById('searchResults');
-    
-    // Use document fragment for better performance
-    const fragment = document.createDocumentFragment();
-    
-    // Group courses by course code (optimized)
-    const groupedCourses = new Map();
-    courses.forEach(course => {
-        if (!groupedCourses.has(course.courseCode)) {
-            groupedCourses.set(course.courseCode, []);
-        }
-        groupedCourses.get(course.courseCode).push(course);
-    });
-    
-    // Clear existing content once
-    searchResults.innerHTML = '';
-    
-    // Create course cards and append to fragment
-    groupedCourses.forEach((sections, courseCode) => {
-        const courseCard = createCourseCard(courseCode, sections);
-        fragment.appendChild(courseCard);
-    });
-    
-    // Single DOM update
-    searchResults.appendChild(fragment);
-}
-
-// Optimized course card creation
-function createCourseCard(courseCode, sections) {
-    const card = document.createElement('div');
-    card.className = 'course-card bg-white rounded-lg shadow-sm border border-gray-200 p-4 sm:p-6 fade-in';
-    
-    const firstSection = sections[0];
-    const scheduleText = parseSchedule(firstSection.classSchedule);
-    const courseTitle = firstSection.courseTitle;
-    
-    // Pre-build section HTML to avoid multiple DOM updates
-    const sectionsHTML = sections.map(section => {
-        const hasLab = section.labName && section.classLabSchedule;
-        const labScheduleText = hasLab ? parseSchedule(section.classLabSchedule) : '';
-        
+    const groups = new Map();
+    found.slice(0, resultLimit).forEach(s => groups.set(s.code, [...(groups.get(s.code) || []), s]));
+    $('resultStatus').textContent = `${plural(found.length, 'section')} in ${plural(new Set(found.map(s => s.code)).size, 'course')}`;
+    draw('searchResults', [...groups.values()].map(group => {
+        const exams = examFacts(group[0]);
+        const sameExams = group.every(s => examFacts(s) === exams);
         return `
-                <div class="bg-gray-50 rounded-lg p-3">
-                    <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-2 space-y-2 sm:space-y-0">
-                        <div class="flex-1 min-w-0">
-                            <span class="font-medium text-gray-900 block break-words">Section ${section.sectionName} - ${section.roomName || 'TBA'}</span>
-                            <p class="text-sm text-gray-600 break-words">${section.empName}</p>
-                        </div>
-                        <div class="flex flex-col sm:flex-row sm:items-center space-y-2 sm:space-y-0 sm:space-x-2">
-                            <span class="text-xs text-gray-500 text-center sm:text-right">
-                                ${section.availableSeat}/${section.defaultSeatCapacity} available
-                            </span>
-                            <button onclick="addCourse('${section.id}')" 
-                                    class="bg-blue-600 text-white px-3 py-2 rounded text-sm hover:bg-blue-700 transition-colors w-full sm:w-auto">
-                                Add Course
-                            </button>
-                        </div>
-                    </div>
-                    ${hasLab ? `
-                    <div class="mt-3 pt-3 border-t border-gray-200">
-                        <div class="bg-green-50 rounded p-2">
-                            <div class="flex items-center mb-1">
-                                <i class="fas fa-flask text-green-600 mr-2 shrink-0"></i>
-                                <span class="text-sm font-medium text-green-800 break-words">Lab: ${section.labName}</span>
-                            </div>
-                            <p class="text-xs text-green-700 break-words">Room: ${section.labRoomName || 'TBA'}</p>
-                            <p class="text-xs text-green-700 break-words">Schedule: ${labScheduleText}</p>
-                            <button onclick="addLabCourse('${section.id}')" 
-                                    class="mt-2 bg-green-600 text-white px-3 py-2 rounded text-xs hover:bg-green-700 transition-colors w-full sm:w-auto">
-                                Add Lab Only
-                            </button>
-                        </div>
-                    </div>
-                    ` : ''}
-                </div>`;
-    }).join('');
-    
-    // Single innerHTML update
-    card.innerHTML = `
-        <div class="flex flex-col sm:flex-row sm:justify-between sm:items-start mb-4 space-y-2 sm:space-y-0">
-            <div class="flex-1 min-w-0">
-                <h3 class="text-lg font-bold text-gray-900 truncate">${courseCode}</h3>
-                <p class="text-sm text-gray-600 break-words">${courseTitle}</p>
-            </div>
-            <span class="bg-blue-100 text-blue-800 text-xs font-medium px-2.5 py-0.5 rounded self-start sm:self-auto shrink-0">
-                ${firstSection.courseCredit} Credits
-            </span>
-        </div>
-        
-        <div class="space-y-1 sm:space-y-2 mb-4">
-            <p class="text-sm text-gray-600 flex items-center">
-                <i class="fas fa-users text-blue-600 mr-2 shrink-0"></i>
-                <span>${sections.length} section(s) available</span>
-            </p>
-        </div>
-        
-        <div class="space-y-2">
-            ${sectionsHTML}
-        </div>
-    `;
-    
-    return card;
+        <article class="course">
+            <h3><b>${esc(group[0].code)}</b> ${esc(group[0].title)}</h3>
+            <p class="facts"><span>${group[0].credit === null ? 'Credits not listed' : plural(group[0].credit, 'credit')}</span>${group[0].prerequisite ? `<span>Prerequisite: ${esc(group[0].prerequisite)}</span>` : ''}</p>
+            ${sameExams ? `<p class="facts">${exams}</p>` : ''}
+            <ul>${group.map(s => sectionRow(s, courses, !sameExams)).join('')}</ul>
+        </article>`;
+    }).join('') +
+        (found.length > resultLimit ? `<button type="button" id="moreBtn" class="button quiet wide">Show ${Math.min(PAGE_SIZE, found.length - resultLimit)} more</button>` : ''));
 }
 
-// Cache object for performance optimization
-const scheduleCache = new Map();
+// ---------- Routine ----------
 
-function parseSchedule(schedule) {
-    if (!schedule) return 'Schedule TBA';
-    
-    // Use cache to avoid repeated parsing
-    if (scheduleCache.has(schedule)) {
-        return scheduleCache.get(schedule);
-    }
-    
-    const separator = schedule.includes('\n') ? '\n' : ',';
-    const days = schedule.split(separator).map(day => {
-        const match = day.match(/(\w+)\((.+)\)/);
-        if (match) {
-            const dayName = match[1];
-            const timeRoom = match[2];
-            const timeMatch = timeRoom.match(/(\d{1,2}:\d{2} [AP]M)-(\d{1,2}:\d{2} [AP]M)/);
-            if (timeMatch) {
-                const formattedDay = dayName.charAt(0).toUpperCase() + dayName.slice(1).toLowerCase();
-                return `${formattedDay} ${timeMatch[1]}-${timeMatch[2]}`;
-            }
+// Gives overlapping blocks their own lane, so a clash shows side by side.
+function placeInLanes(blocks) {
+    const sorted = [...blocks].sort((a, b) => a.from - b.from || a.to - b.to);
+    let cluster = [];
+    let clusterEnd = 0;
+    const close = () => cluster.forEach(b => { b.lanes = Math.max(...cluster.map(c => c.lane)) + 1; });
+    sorted.forEach(block => {
+        if (block.from >= clusterEnd) {
+            close();
+            cluster = [];
         }
-        return day;
+        const busy = new Set(cluster.filter(c => c.to > block.from).map(c => c.lane));
+        block.lane = 0;
+        while (busy.has(block.lane)) block.lane++;
+        cluster.push(block);
+        clusterEnd = Math.max(clusterEnd, block.to);
     });
-    
-    const result = days.join(', ');
-    scheduleCache.set(schedule, result);
-    return result;
+    close();
+    return sorted;
 }
 
-function extractRoomFromSchedule(schedule) {
-    if (!schedule) return 'TBA';
-    
-    // Extract room number from new schedule format
-    // Example: "Sunday(08:00 AM-09:20 AM-10B-18C),Tuesday(08:00 AM-09:20 AM-10B-18C)"
-    const match = schedule.match(/-([^,)]+)\)/);
-    return match ? match[1] : 'TBA';
+// Shared by the page and the downloaded image, so both show the same week.
+function weekLayout(shown) {
+    const blocks = shown.flatMap(({ course, ghost }) => course.meetings.map(m =>
+        ({ course, ghost, day: m.day, start: m.start, end: m.end, from: toMinutes(m.start), to: toMinutes(m.end) })));
+    const days = DAYS.filter(d => d !== 'FRIDAY' || blocks.some(b => b.day === d));
+    const from = Math.min(480, ...blocks.map(b => b.from));
+    const to = Math.max(1110, ...blocks.map(b => b.to));
+    const slots = [...SLOTS];
+    while (slots.at(-1) + 90 < to) slots.push(slots.at(-1) + 90);
+    return { blocks, days, from, to, slots };
 }
 
-function addCourse(courseId) {
-    const course = courseData.find(c => c.id == courseId);
-    if (!course) return;
-    
-    // Check if regular course is already selected
-    if (selectedCourses.find(c => c.id == courseId && !c.isLabOnly)) {
-        showNotification('This course is already selected!', 'error');
-        return;
+const clock = minutes => formatTime(`${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`);
+
+function renderWeek(courses) {
+    const preview = previewId && sectionsById.get(previewId);
+    // A preview shows the week as it would be, without the section it replaces.
+    const replaced = preview ? replacedPicks(picks, preview, missingParts(preview), sectionsById) : [];
+    const shown = courses.filter(c => !replaced.includes(c.pick)).map(course => ({ course, ghost: false }));
+    if (preview) {
+        missingParts(preview).forEach(kind =>
+            shown.push({ course: resolvePick({ id: preview.id, kind, edits: {} }, sectionsById), ghost: true }));
     }
-    
-    // Generate email from faculty short name
-    let email = 'instructor@bracu.ac.bd';
-    if (course.empShortName && course.empShortName !== 'TBA') {
-        email = `${course.empShortName.toLowerCase()}@bracu.ac.bd`;
-    }
-    
-    // Add editable fields to the course (regular class only)
-    const editableCourse = {
-        ...course,
-        editableCourseName: course.courseCode,
-        editableCourseTitle: course.courseTitle,
-        editableFacultyName: course.empName,
-        editableRoomNumber: course.roomName || extractRoomFromSchedule(course.classSchedule),
-        editableInstructorEmail: email,
-        eventType: 'normal', // Regular class, not lab
-        isLabOnly: false
-        // Note: using course.classSchedule (not classLabSchedule) for regular classes
-    };
-    
-    selectedCourses.push(editableCourse);
-    updateSelectedCoursesDisplay();
-    saveToLocalStorage();
-    
-    // Show success message
-    showNotification('Course added successfully!', 'success');
+
+    const { blocks, days, from, to, slots } = weekLayout(shown);
+    const percent = minutes => `${((minutes - from) / (to - from) * 100).toFixed(2)}%`;
+
+    $('week').style.setProperty('--days', days.length);
+    $('week').style.setProperty('--hours', (to - from) / 60);
+    const label = minutes => clock(minutes).replace(/ (..)$/, '<small> $1</small>');
+    draw('week', `
+        <div class="week-days"><span></span>${days.map(d => `<span>${DAY_LABELS[d]}</span>`).join('')}</div>
+        <div class="week-body">
+            <div class="week-times">${slots.map(s => `<span style="top:${percent(s)}">${label(s)}</span>`).join('')}</div>
+            ${slots.map(s => `<i class="slot-line" style="top:${percent(s)}"></i>`).join('')}
+            ${days.map(day => `<div class="week-day">${placeInLanes(blocks.filter(b => b.day === day)).map(b => `
+                <div class="block ${b.ghost ? 'ghost' : `ink-${b.course.pick.color}`} ${b.lanes > 1 ? `clashing lanes-${Math.min(b.lanes, 3)}` : ''} ${!b.ghost && b.course.pick.id === freshId ? 'fresh' : ''}"
+                    style="top:${percent(b.from)};height:${((b.to - b.from) / (to - from) * 100).toFixed(2)}%;left:${b.lane / b.lanes * 100}%;width:${100 / b.lanes}%">
+                    <b>${esc(b.course.name)}</b><span>${slots.includes(b.from) ? '' : `${formatTime(b.start)} `}${esc(b.course.room)}</span>
+                </div>`).join('')}</div>`).join('')}
+            ${blocks.length ? '' : '<p class="week-empty">Sections you add appear here</p>'}
+        </div>`);
 }
 
-function addLabCourse(courseId) {
-    const course = courseData.find(c => c.id == courseId);
-    if (!course) return;
-    
-    // Check if lab course is already selected
-    if (selectedCourses.find(c => c.id == courseId && c.isLabOnly)) {
-        showNotification('This lab is already selected!', 'error');
-        return;
-    }
-    
-    // Generate email from faculty short name
-    let email = 'instructor@bracu.ac.bd';
-    if (course.empShortName && course.empShortName !== 'TBA') {
-        email = `${course.empShortName.toLowerCase()}@bracu.ac.bd`;
-    }
-    
-    // Add editable fields to the lab course
-    const editableLabCourse = {
-        ...course,
-        editableCourseName: course.labName ? course.courseCode : course.courseCode + '_Lab',
-        editableCourseTitle: course.labName || course.courseTitle + ' Lab',
-        editableFacultyName: course.empName,
-        editableRoomNumber: course.labRoomName || 'Lab TBA',
-        editableInstructorEmail: email,
-        eventType: 'lab',
-        isLabOnly: true,
-        classSchedule: course.classLabSchedule // Use lab schedule instead of regular schedule
-    };
-    
-    selectedCourses.push(editableLabCourse);
-    updateSelectedCoursesDisplay();
-    saveToLocalStorage();
-    
-    // Show success message
-    showNotification('Lab course added successfully!', 'success');
+function renderDayList(courses) {
+    const rows = courses.flatMap(course => course.meetings.map(m => ({ course, ...m })));
+    draw('dayList', DAYS.map(day => [day, rows.filter(r => r.day === day).sort((a, b) => a.start.localeCompare(b.start))])
+        .filter(([, list]) => list.length)
+        .map(([day, list]) => `
+            <h3>${DAY_LABELS[day]}</h3>
+            <ul>${list.map(r => `
+                <li>${formatRange(r.start, r.end)}, ${esc(r.course.name)}, ${esc(r.course.room)}</li>`).join('')}
+            </ul>`).join(''));
 }
 
-// Optimized selected courses display
-function updateSelectedCoursesDisplay() {
-    const container = document.getElementById('selectedCoursesList');
-    const section = document.getElementById('selectedCourses');
-    
-    if (selectedCourses.length === 0) {
-        section.classList.add('hidden');
-        return;
-    }
-    
-    section.classList.remove('hidden');
-    
-    // Use document fragment for better performance
-    const fragment = document.createDocumentFragment();
-    
-    selectedCourses.forEach((course, index) => {
-        const courseElement = createSelectedCourseElement(course, index);
-        fragment.appendChild(courseElement);
-    });
-    
-    // Single DOM update
-    container.innerHTML = '';
-    container.appendChild(fragment);
+function examRows(courses) {
+    const exams = courses.flatMap(course => course.exams.map(e => ({ course, exam: e, ...e })))
+        .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+    return [['Midterm', 'Midterms'], ['Final', 'Finals']]
+        .map(([type, title]) => [title, exams.filter(e => e.type === type)]).filter(([, list]) => list.length);
 }
 
-function createSelectedCourseElement(course, index) {
-    const element = document.createElement('div');
-    const isLab = course.isLabOnly;
-    element.className = `${isLab ? 'bg-green-50 border-green-200' : 'bg-gray-50 border-gray-200'} rounded-lg p-3 sm:p-4 border`;
-    
-    const scheduleText = parseSchedule(course.classSchedule);
-    const eventTypeIcon = getEventTypeIcon(course.eventType);
-    
-    element.innerHTML = `
-        <div class="flex flex-col sm:flex-row sm:justify-between sm:items-start space-y-3 sm:space-y-0">
-            <div class="flex-1 min-w-0">
-                <div class="flex flex-col sm:flex-row sm:items-center mb-2 space-y-1 sm:space-y-0">
-                    <div class="flex items-center">
-                        <i class="${eventTypeIcon} ${isLab ? 'text-green-600' : 'text-blue-600'} mr-2 shrink-0"></i>
-                        <h4 class="text-lg font-bold text-gray-900 break-words">${course.editableCourseName}</h4>
-                    </div>
-                    <span class="ml-0 sm:ml-2 px-2 py-1 ${isLab ? 'bg-green-100 text-green-800' : 'bg-blue-100 text-blue-800'} text-xs rounded capitalize self-start">
-                        ${course.eventType}${isLab ? ' Only' : ''}
-                    </span>
+function noExamNote(courses) {
+    const names = courses.filter(missingExam).map(c => (missingExam(c) === 'exam' ? c.name : `${c.name} (${missingExam(c)})`));
+    return names.length ? `No exam date listed for ${names.join(', ')}.` : '';
+}
+
+function renderExams(courses, clashes) {
+    const rows = examRows(courses);
+    const note = noExamNote(courses);
+    const isClash = e => clashes.some(c => c.exams?.includes(e.exam));
+
+    draw('exams', !rows.length && !note ? '' : `
+        ${rows.map(([title, list]) => `
+            <div class="exam-row">
+                <h3>${title}</h3>
+                <ol>${list.map(e => `
+                    <li class="ink-${e.course.pick.color}${isClash(e) ? ' clashing' : ''}"><b>${esc(e.course.name)}</b><span>${shortDate(e.date)}</span><span>${formatRange(e.start, e.end)}</span></li>`).join('')}
+                </ol>
+            </div>`).join('')}
+        ${note ? `<p class="hint">${esc(note)}</p>` : ''}`);
+}
+
+function missingNote(course) {
+    const semester = course.pick.snap.semester;
+    return !semester || !sections.some(s => s.semester === semester)
+        ? 'From another semester. Remove it, or pick the section again.'
+        : 'This section is no longer in the university list.';
+}
+
+function renderPicks(courses) {
+    draw('picks', courses.map((c, i) => {
+            const changes = changesSincePick(c.pick, sectionsById);
+            const label = `${c.name} section ${c.section}`;
+            return `
+            <li>
+                <div>
+                    <h3><b class="mark ink-${c.pick.color}">${esc(c.name)}</b> ${esc(c.title)}</h3>
+                    <p class="facts"><span>Section ${esc(c.section)}</span><span>${esc(formatMeetings(c.meetings)) || 'No class time listed'}</span><span>${esc(c.room || 'No room yet')}</span><span>${esc(c.faculty || 'Faculty not assigned')}${c.faculty && c.facultyLabel !== 'Faculty' ? ' (theory faculty)' : ''}</span></p>
+                    ${c.missing && sections.length ? `<p class="notice">${missingNote(c)}</p>` : ''}
+                    ${changes.length ? `<p class="notice">Changed since you added it. ${esc(changes.join('. '))}. <button type="button" id="seen-${i}" class="text-button" data-seen="${i}">Dismiss</button></p>` : ''}
                 </div>
-                <p class="text-gray-700 mb-1 break-words">${course.editableCourseTitle}</p>
-                <div class="space-y-1">
-                    <p class="text-sm text-gray-600 flex items-start">
-                        <i class="fas fa-user text-gray-400 mr-2 mt-0.5 shrink-0"></i>
-                        <span class="break-words">${course.editableFacultyName}</span>
-                    </p>
-                    <p class="text-sm text-gray-600 flex items-start">
-                        <i class="fas fa-door-open text-gray-400 mr-2 mt-0.5 shrink-0"></i>
-                        <span class="break-words">Room: ${course.editableRoomNumber}</span>
-                    </p>
-                    <p class="text-sm text-gray-600 flex items-start">
-                        <i class="fas fa-envelope text-gray-400 mr-2 mt-0.5 shrink-0"></i>
-                        <span class="break-words">${course.editableInstructorEmail}</span>
-                    </p>
-                    <p class="text-sm text-gray-600 flex items-start">
-                        <i class="fas fa-clock text-gray-400 mr-2 mt-0.5 shrink-0"></i>
-                        <span class="break-words">${scheduleText}</span>
-                    </p>
+                <div class="pick-actions">
+                    <button type="button" id="edit-${i}" class="text-button" data-edit="${i}" aria-label="Edit ${esc(label)}">Edit</button>
+                    <button type="button" id="remove-${i}" class="text-button" data-remove="${i}" aria-label="Remove ${esc(label)}">Remove</button>
                 </div>
-            </div>
-            <div class="flex flex-row sm:flex-col space-x-2 sm:space-x-0 sm:space-y-2 sm:ml-4 shrink-0">
-                <button onclick="editCourse(${index})" 
-                        class="text-blue-600 hover:text-blue-800 p-2 rounded border border-blue-200 hover:border-blue-300 transition-colors flex-1 sm:flex-none">
-                    <i class="fas fa-edit"></i>
-                    <span class="ml-1 sm:hidden">Edit</span>
-                </button>
-                <button onclick="removeCourse(${index})" 
-                        class="text-red-600 hover:text-red-800 p-2 rounded border border-red-200 hover:border-red-300 transition-colors flex-1 sm:flex-none">
-                    <i class="fas fa-trash"></i>
-                    <span class="ml-1 sm:hidden">Remove</span>
-                </button>
-            </div>
-        </div>
-    `;
-    
-    return element;
+            </li>`;
+        }).join(''));
 }
 
-function getEventTypeIcon(eventType) {
-    switch(eventType) {
-        case 'lab': return 'fas fa-flask';
-        case 'exam': return 'fas fa-clipboard-check';
-        default: return 'fas fa-chalkboard-teacher';
+function render() {
+    const focusedId = document.activeElement?.id;
+    const courses = currentCourses();
+    const clashes = findClashes(courses);
+    // Two sections of one course still earn its credits once.
+    const credits = new Map();
+    courses.forEach(c => credits.set(c.code, Math.max(c.credit, credits.get(c.code) || 0)));
+    const totals = `${plural(credits.size, 'course')}, ${courses.some(c => c.credit === null) ? 'at least ' : ''}${plural([...credits.values()].reduce((sum, c) => sum + c, 0), 'credit')}`;
+
+    renderResults(courses);
+    renderWeek(courses);
+    renderDayList(courses);
+    renderExams(courses, clashes);
+    renderPicks(courses);
+    draw('clashes', clashes.length
+        ? `<ul class="clash-list">${[...new Set(clashes.map(c => c.text))].map(t => `<li>Clash: ${esc(t)}</li>`).join('')}</ul>` : '');
+    $('routineTotals').textContent = courses.length ? totals : 'Nothing added yet';
+    $('barTotals').textContent = totals;
+    [$('imageBtn'), $('exportBtn'), $('bottomBar')].forEach(el => { el.hidden = courses.length === 0; });
+
+    // Re-rendering replaces the buttons, so put keyboard focus back where it was.
+    if (focusedId && document.activeElement?.id !== focusedId) {
+        ($(focusedId) || $(focusedId.replace(/^(class|lab)-/, 'add-')))?.focus({ preventScroll: true });
     }
 }
 
-function editCourse(index) {
-    currentEditingCourse = index;
-    const course = selectedCourses[index];
-    
-    // Populate modal form
-    document.getElementById('editCourseName').value = course.editableCourseName;
-    document.getElementById('editCourseTitle').value = course.editableCourseTitle;
-    document.getElementById('editFacultyName').value = course.editableFacultyName;
-    document.getElementById('editRoomNumber').value = course.editableRoomNumber;
-    document.getElementById('editInstructorEmail').value = course.editableInstructorEmail;
-    document.getElementById('editEventType').value = course.eventType;
-    
-    // Show modal
-    document.getElementById('courseModal').classList.remove('hidden');
-    document.getElementById('courseModal').classList.add('flex');
-}
+// ---------- Changing the routine ----------
 
-function saveCourseEdit(e) {
-    e.preventDefault();
-    
-    if (currentEditingCourse === null) return;
-    
-    const course = selectedCourses[currentEditingCourse];
-    course.editableCourseName = document.getElementById('editCourseName').value;
-    course.editableCourseTitle = document.getElementById('editCourseTitle').value;
-    course.editableFacultyName = document.getElementById('editFacultyName').value;
-    course.editableRoomNumber = document.getElementById('editRoomNumber').value;
-    course.editableInstructorEmail = document.getElementById('editInstructorEmail').value;
-    course.eventType = document.getElementById('editEventType').value;
-    
-    updateSelectedCoursesDisplay();
-    saveToLocalStorage();
-    closeModalHandler();
-    
-    showNotification('Course updated successfully!', 'success');
-}
-
-function removeCourse(index) {
-    showConfirmationModal('Confirm Removal', 'Are you sure you want to remove this course?', 'Remove Course', () => {
-        selectedCourses.splice(index, 1);
-        updateSelectedCoursesDisplay();
-        saveToLocalStorage();
-        showNotification('Course removed successfully!', 'success');
+function changePicks(change, message) {
+    const before = structuredClone(picks);
+    change();
+    render();
+    savePicks(message, () => {
+        picks = before;
+        render();
+        savePicks('Undone');
+        $('routineTitle').focus({ preventScroll: true });
     });
 }
 
-// Custom confirmation modal to replace browser confirms
-function showConfirmationModal(title, message, confirmText, onConfirm, cancelText = 'Cancel') {
-    // Remove any existing confirmation modals
-    const existingModals = document.querySelectorAll('.confirmation-modal');
-    existingModals.forEach(modal => modal.remove());
-    
-    const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 confirmation-modal';
-    modal.innerHTML = `
-        <div class="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-            <h3 class="text-lg font-bold text-gray-900 mb-4">
-                <i class="fas fa-question-circle text-yellow-600 mr-2"></i>${title}
-            </h3>
-            <p class="text-gray-600 mb-6">${message}</p>
-            
-            <div class="flex flex-col sm:flex-row sm:justify-end space-y-2 sm:space-y-0 sm:space-x-3">
-                <button onclick="closeConfirmationModal(this)" 
-                        class="w-full sm:w-auto bg-gray-300 text-gray-700 py-2 px-4 rounded-lg hover:bg-gray-400 transition-colors">
-                    ${cancelText}
-                </button>
-                <button onclick="confirmAndClose(this)" 
-                        class="w-full sm:w-auto bg-red-600 text-white py-2 px-4 rounded-lg hover:bg-red-700 transition-colors">
-                    ${confirmText}
-                </button>
-            </div>
-        </div>
-    `;
-    
-    // Store the callback function
-    modal.onConfirm = onConfirm;
-    
-    document.body.appendChild(modal);
-    
-    // Clean up when modal is closed
-    modal.addEventListener('click', (e) => {
-        if (e.target === modal) {
-            closeConfirmationModal(modal);
-        }
-    });
-    
-    // Add escape key support
-    const handleEscape = (e) => {
-        if (e.key === 'Escape') {
-            closeConfirmationModal(modal);
-            document.removeEventListener('keydown', handleEscape);
-        }
+// A switch keeps what the student set for the course. Room and faculty belong to the old section.
+function keptSettings(old) {
+    const edits = {};
+    ['name', 'title'].forEach(field => { if (old?.edits[field]) edits[field] = old.edits[field]; });
+    return { reminder: old ? old.reminder : 10, edits };
+}
+
+function addSection(id, kinds) {
+    const section = sectionsById.get(id);
+    if (!section) return;
+    const replaced = replacedPicks(picks, section, kinds, sectionsById);
+    previewId = null;
+    freshId = id;
+    changePicks(() => {
+        picks = picks.filter(p => !replaced.includes(p));
+        const used = new Set(picks.map(p => p.color));
+        const same = picks.find(p => p.id === id) || replaced[0];
+        const free = [0, 1, 2, 3, 4, 5, 6, 7].find(c => !used.has(c));
+        const color = same ? same.color : free ?? picks.length % 8;
+        kinds.filter(kind => !hasPick(id, kind)).forEach(kind =>
+            picks.push({ id, kind, color, ...keptSettings(replaced.find(p => p.kind === kind)), snap: section }));
+    }, replaced.length
+        ? `Switched ${section.code} from section ${resolvePick(replaced[0], sectionsById).section} to ${section.section}`
+        : `Added ${section.code} section ${section.section}`);
+    freshId = null;
+}
+
+function openEdit(index) {
+    const course = currentCourses()[index];
+    editing = { id: course.pick.id, kind: course.pick.kind, opened: course };
+    $('editName').value = course.name;
+    $('editCourseTitle').value = course.title;
+    $('editFaculty').value = course.faculty;
+    $('editRoom').value = course.room;
+    $('editEmail').value = course.email;
+    $('editReminder').value = course.pick.reminder ?? '';
+    $('editDialog').showModal();
+}
+
+function saveEdit() {
+    const { id, kind, opened } = editing;
+    const pick = picks.find(p => p.id === id && p.kind === kind);
+    if (!pick) return showToast('That course was removed in another tab');
+    const { base } = resolvePick(pick, sectionsById);
+    const values = {
+        name: $('editName').value.trim() || base.name,
+        title: $('editCourseTitle').value.trim() || base.title,
+        faculty: $('editFaculty').value.trim(),
+        room: $('editRoom').value.trim(),
+        email: $('editEmail').value.trim()
     };
-    document.addEventListener('keydown', handleEscape);
-}
-
-function confirmAndClose(button) {
-    const modal = button.closest('.confirmation-modal');
-    if (modal && modal.onConfirm) {
-        modal.onConfirm();
-    }
-    closeConfirmationModal(modal);
-}
-
-function closeConfirmationModal(element) {
-    const modal = element.closest ? element.closest('.confirmation-modal') : element;
-    if (modal && modal.parentElement) {
-        modal.parentElement.removeChild(modal);
-    }
-}
-
-// Remove the old closeModal function as we now use closeModalHandler
-
-function closeModalHandler() {
-    const courseModal = document.getElementById('courseModal');
-    if (courseModal) {
-        courseModal.classList.add('hidden');
-        courseModal.classList.remove('flex');
-    }
-    currentEditingCourse = null;
-}
-
-function resetApplication() {
-    showConfirmationModal('Confirm Reset', 'Are you sure you want to reset everything? This will clear all selected courses.', 'Reset Application', () => {
-        selectedCourses = [];
-        courseData = [];
-        currentEditingCourse = null;
-        
-        // Clear localStorage
-        localStorage.removeItem('selectedCourses');
-        localStorage.removeItem('courseData');
-        localStorage.removeItem('courseDataTimestamp');
-        
-        // Reset UI and reload fresh data
-        updateSelectedCoursesDisplay();
-        loadCourseData(); // Automatically reload data after reset
-        
-        showNotification('Application reset successfully! Reloading course data...', 'info');
+    // Store only what the student changed, so other fields still follow the university's updates,
+    // even when an update arrives while this form is open.
+    Object.entries(values).filter(([field, value]) => value !== opened[field]).forEach(([field, value]) => {
+        if (value === base[field]) delete pick.edits[field];
+        else pick.edits[field] = value;
     });
+    pick.reminder = $('editReminder').value === '' ? null : Number($('editReminder').value);
+    render();
+    savePicks('Changes saved');
 }
 
-// Calendar Export Functions
+// ---------- Export ----------
 
-// Export as .ics file (works with Google Calendar, Outlook, Apple Calendar, etc.)
-function exportToCalendarFile() {
-    if (selectedCourses.length === 0) {
-        showNotification('Please select at least one course to export.', 'error');
-        return;
-    }
-    
-    const icsContent = generateICSFile();
-    downloadICSFile(icsContent, 'BRACU_Schedule.ics');
-    
-    showNotification('Calendar file downloaded! Import it to your calendar app.', 'success');
-    showImportInstructions();
+const openedLinks = new Set();
+const allEvents = () => currentCourses().flatMap(buildEvents);
+
+function openExport() {
+    openedLinks.clear();
+    $('tabStatus').hidden = true;
+    $('exportStatus').textContent = '';
+    $('importHelp').open = false;
+    renderExport();
+    $('exportDialog').showModal();
 }
 
-// Generate ICS file content for bulk import
-function generateICSFile() {
-    const events = [];
-    
-    selectedCourses.forEach(course => {
-        const courseEvents = parseScheduleForICS(course);
-        events.push(...courseEvents);
-    });
-    
-    let icsContent = [
-        'BEGIN:VCALENDAR',
-        'VERSION:2.0',
-        'PRODID:-//Routine2Calendar//BRACU Schedule//EN',
-        'CALSCALE:GREGORIAN',
-        'METHOD:PUBLISH',
-        'X-WR-CALNAME:BRACU Schedule',
-        'X-WR-TIMEZONE:Asia/Dhaka',
-        'X-WR-CALDESC:BRAC University Class Schedule',
-        'BEGIN:VTIMEZONE',
-        'TZID:Asia/Dhaka',
-        'BEGIN:STANDARD',
-        'DTSTART:20230101T000000',
-        'TZOFFSETFROM:+0600',
-        'TZOFFSETTO:+0600',
-        'TZNAME:BST',
-        'END:STANDARD',
-        'END:VTIMEZONE'
-    ];
-    
-    events.forEach(event => {
-        icsContent.push(...event);
-    });
-    
-    icsContent.push('END:VCALENDAR');
-    
-    return icsContent.join('\r\n');
-}
-
-// Export to Google Calendar via URL (bulk method)
-function exportToGoogleCalendarURL() {
-    if (selectedCourses.length === 0) {
-        showNotification('Please select at least one course to export.', 'error');
-        return;
-    }
-    
-    // Create individual Google Calendar events for each course schedule
-    const googleCalendarURLs = [];
-    
-    selectedCourses.forEach(course => {
-        const events = parseScheduleForGoogleURL(course);
-        googleCalendarURLs.push(...events);
-    });
-    
-    // Open multiple Google Calendar "add event" tabs with a delay
-    showBulkImportModal(googleCalendarURLs);
-}
-
-function showBulkImportModal(googleCalendarURLs) {
-    // Store URLs globally so we can access them from the modal
-    window.pendingGoogleCalendarURLs = googleCalendarURLs;
-    
-    const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50';
-    modal.innerHTML = `
-        <div class="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-            <h3 class="text-lg font-bold text-gray-900 mb-4">
-                <i class="fab fa-google text-blue-600 mr-2"></i>Import to Google Calendar
-            </h3>
-            <p class="text-gray-600 mb-4">Ready to import ${googleCalendarURLs.length} events to Google Calendar.</p>
-            
-            <div class="bg-yellow-50 p-3 rounded-lg border border-yellow-200 mb-4">
-                <p class="text-xs text-yellow-700">
-                    <i class="fas fa-info-circle mr-1"></i>
-                    This will open ${googleCalendarURLs.length} tabs (one for each class session). Your browser may ask to allow popups.
-                </p>
-            </div>
-            
-            <div class="bg-red-50 p-3 rounded-lg border border-red-200 mb-4">
-                <p class="text-xs text-red-700 font-medium">
-                    <i class="fas fa-exclamation-triangle mr-1"></i>
-                    <strong>Important:</strong> You should allow all the popups opened by this tab for the import to work properly.
-                </p>
-            </div>
-            
-            <div class="bg-blue-50 p-3 rounded-lg border border-blue-200 mb-4">
-                <p class="text-xs text-blue-700">
-                    <i class="fas fa-info-circle mr-1"></i>
-                    <strong>Note:</strong> Google Calendar URL import doesn't support automatic reminders. You'll need to set the ${getNotificationTimeText(getNotificationTime())} reminder manually for each event, or use the .ics file method below for automatic reminders.
-                </p>
-            </div>
-            
-            <div class="space-y-3">
-                <button onclick="openAllGoogleCalendarTabs(window.pendingGoogleCalendarURLs); closeModalAndRemove(this)" 
-                        class="w-full bg-green-600 text-white p-3 rounded-lg hover:bg-green-700 transition-colors">
-                    <i class="fas fa-calendar-plus mr-2"></i>
-                    Import All Events (${googleCalendarURLs.length} events)
-                </button>
-                
-                <button onclick="exportToCalendarFile(); closeModalAndRemove(this)" 
-                        class="w-full bg-blue-600 text-white p-3 rounded-lg hover:bg-blue-700 transition-colors">
-                    <i class="fas fa-download mr-2"></i>
-                    Download .ics File Instead (Recommended)
-                </button>
-            </div>
-            
-            <button onclick="closeModalAndRemove(this)" 
-                    class="w-full mt-4 bg-gray-300 text-gray-700 py-2 px-4 rounded-lg hover:bg-gray-400 transition-colors">
-                Cancel
-            </button>
-        </div>
-    `;
-    
-    document.body.appendChild(modal);
-}
-
-function openAllGoogleCalendarTabs(urls) {
-    if (!Array.isArray(urls)) {
-        console.error('URLs must be an array');
-        showNotification('Error: Invalid URL format received. Please try again.', 'error');
-        return;
-    }
-    
-    if (urls.length === 0) {
-        showNotification('No events to export. Please make sure your courses have valid schedules.', 'error');
-        return;
-    }
-    
-    // Show confirmation modal instead of browser confirm
-    showConfirmationModal(
-        'Open Calendar Tabs',
-        `This will open ${urls.length} tabs in your browser. Your browser may block some popups, so please allow them when prompted.`,
-        'Continue',
-        () => {
-            // Open tabs with a delay to prevent popup blocking
-            urls.forEach((url, index) => {
-                setTimeout(() => {
-                    window.open(url, '_blank');
-                }, index * 750); // 750ms delay between each tab
-            });
-            
-            showNotification(`Opening ${urls.length} Google Calendar tabs...`, 'info');
-        }
-    );
-}
-
-
-
-
-
-// Export options modal
-function showExportOptions() {
-    if (selectedCourses.length === 0) {
-        showNotification('Please select at least one course to export.', 'error');
-        return;
-    }
-    
-    const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50';
-    modal.innerHTML = `
-        <div class="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-            <h3 class="text-lg font-bold text-gray-900 mb-4">Export Your Schedule</h3>
-            <p class="text-gray-600 mb-6">Choose how you'd like to export your class schedule:</p>
-            
-            <div class="space-y-3">
-                <button onclick="exportToCalendarFile(); closeModalAndRemove(this)" 
-                        class="w-full bg-blue-600 text-white p-3 rounded-lg hover:bg-blue-700 transition-colors text-left">
-                    <i class="fas fa-download mr-3"></i>
-                    <strong>Download Calendar File (.ics)</strong>
-                    <div class="text-sm opacity-90">Best option - Works with all calendar apps</div>
-                </button>
-                
-                <button onclick="exportToGoogleCalendarURL(); closeModalAndRemove(this)" 
-                        class="w-full bg-green-600 text-white p-3 rounded-lg hover:bg-green-700 transition-colors text-left">
-                    <i class="fab fa-google mr-3"></i>
-                    <strong>Google Calendar Import</strong>
-                    <div class="text-sm opacity-90">Creates individual events (opens multiple tabs)</div>
-                </button>
-                
-                <button onclick="copyCalendarText(); closeModalAndRemove(this)" 
-                        class="w-full bg-purple-600 text-white p-3 rounded-lg hover:bg-purple-700 transition-colors text-left">
-                    <i class="fas fa-copy mr-3"></i>
-                    <strong>Copy Schedule Text</strong>
-                    <div class="text-sm opacity-90">Copy formatted schedule to clipboard</div>
-                </button>
-            </div>
-            
-            <div class="mt-4 p-3 bg-yellow-50 rounded-lg border border-yellow-200">
-                <p class="text-xs text-yellow-700">
-                    <i class="fas fa-lightbulb mr-1"></i>
-                    <strong>Tip:</strong> The .ics file method is recommended for importing all events at once.
-                </p>
-            </div>
-            
-            <button onclick="closeModalAndRemove(this)" 
-                    class="w-full mt-4 bg-gray-300 text-gray-700 py-2 px-4 rounded-lg hover:bg-gray-400 transition-colors">
-                Cancel
-            </button>
-        </div>
-    `;
-    
-    document.body.appendChild(modal);
-}
-
-// Helper Functions for ICS Export
-function parseScheduleForICS(course) {
-    const events = [];
-    const schedule = course.classSchedule;
-    
-    if (!schedule) return events;
-    
-    // Handle both old and new formats
-    const separator = schedule.includes('\n') ? '\n' : ',';
-    const dayMatches = schedule.split(separator);
-    
-    dayMatches.forEach(daySchedule => {
-        const match = daySchedule.match(/(\w+)\(([^)]+)\)/);
-        if (match) {
-            const [, dayName, timeRoom] = match;
-            const timeMatch = timeRoom.match(/(\d{1,2}:\d{2} [AP]M)-(\d{1,2}:\d{2} [AP]M)/);
-            
-            if (timeMatch) {
-                const [, startTime, endTime] = timeMatch;
-                const event = createICSEvent(course, dayName, startTime, endTime);
-                events.push(event);
-            }
-        }
-    });
-    
-    return events;
-}
-function createICSEvent(course, dayName, startTime, endTime) {
-    const eventTypeSuffix = course.eventType === 'lab' ? '_Lab' : 
-                           course.eventType === 'exam' ? '_Exam' : '';
-
-    const summary = `${course.editableCourseName}${eventTypeSuffix} (${course.editableRoomNumber})`;
-    // Create description with proper line breaks for ICS format
-    const descriptionParts = [
-        `Course: ${course.editableCourseTitle}`,
-        `Instructor: ${course.editableFacultyName}`,
-        `Email: ${course.editableInstructorEmail}`,
-        `Room: ${course.editableRoomNumber}`,
-        `Section: ${course.sectionName}`
-    ];
-    
-    // Join with newlines and escape special characters for ICS format
-    let description = descriptionParts.join('\n');
-    // Escape commas, semicolons, and backslashes for ICS format
-    description = description.replace(/\\/g, '\\\\').replace(/,/g, '\\,').replace(/;/g, '\\;').replace(/\n/g, '\\n');
-    const location = `BRAC University, Kha 224, Bir Uttam Rafiqul Islam Ave, Dhaka 1212`;
-
-    // Get next occurrence of this day
-    const dayNumber = getDayNumber(dayName);
-    const today = new Date();
-    const nextOccurrence = getNextDayOccurrence(today, dayNumber);
-
-    // Set start and end times
-    const startDateTime = new Date(nextOccurrence);
-    const endDateTime = new Date(nextOccurrence);
-
-    startDateTime.setHours(...parseTime(startTime));
-    endDateTime.setHours(...parseTime(endTime));
-
-    // Generate unique ID
-    const uid = `${course.id}-${dayName}-${startDateTime.getTime()}@routine2calendar.com`;
-
-    // Use local time format for better compatibility
-    const startLocal = formatDateForICSLocal(startDateTime);
-    const endLocal = formatDateForICSLocal(endDateTime);
-
-    // Get notification time from user selection
-    const notificationMinutes = getNotificationTime();
-
-    const eventLines = [
-        'BEGIN:VEVENT',
-        `UID:${uid}`,
-        `DTSTART;TZID=Asia/Dhaka:${startLocal}`,
-        `DTEND;TZID=Asia/Dhaka:${endLocal}`,
-        `RRULE:FREQ=WEEKLY;COUNT=15`, // 15 weeks semester
-        `SUMMARY:${summary}`,
-        `DESCRIPTION:${description}`,
-        `LOCATION:${location}`,
-        `CATEGORIES:${course.eventType.toUpperCase()}`,
-        'STATUS:CONFIRMED',
-        'TRANSP:OPAQUE'
+function renderExport() {
+    const courses = currentCourses();
+    const events = allEvents();
+    const exams = events.filter(e => !e.rule).length;
+    const warnings = [
+        ...new Set(findClashes(courses).map(c => `Clash: ${c.text}`)),
+        ...courses.filter(c => c.missing && sections.length).map(c => `${c.name}: ${missingNote(c)}`),
+        ...courses.filter(c => !buildEvents(c).some(e => e.rule)).map(c => `${c.name} has no ${c.meetings.length ? 'semester dates' : 'class time'} listed, so its classes are left out.`),
+        ...courses.filter(missingExam).map(c => `${c.name} has no ${missingExam(c)} date listed. If it has one, add it to your calendar yourself.`),
+        ...courses.flatMap(c => changesSincePick(c.pick, sectionsById).map(text => `${c.name} changed. ${text}`))
     ];
 
-    // Add alarm/reminder if notification time is set
-    if (notificationMinutes > 0) {
-        eventLines.push(
-            'BEGIN:VALARM',
-            'ACTION:DISPLAY',
-            `DESCRIPTION:Reminder: ${summary}`,
-            `TRIGGER:-PT${notificationMinutes}M`,
-            'END:VALARM'
-        );
-    }
-
-    eventLines.push('END:VEVENT');
-
-    return eventLines;
+    $('exportSummary').textContent = `${plural(events.length - exams, 'weekly event')} until classes end, and ${plural(exams, 'exam')}. The university list has no holidays, so delete those days yourself.`;
+    draw('exportWarnings', warnings.length
+        ? `<div class="notice"><b>Check first</b><ul>${warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '');
+    $('downloadBtn').disabled = $('openTabsBtn').disabled = events.length === 0;
+    draw('googleLinks', events.map((e, i) => `
+        <li><a href="${esc(buildGoogleURL(e))}" id="google-${i}" target="_blank" rel="noopener noreferrer">${esc(e.title)}</a> <span>${esc(e.when)}</span></li>`).join(''));
+    renderOpened();
 }
 
-function formatDateForICSLocal(date) {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    const seconds = String(date.getSeconds()).padStart(2, '0');
-    
-    return `${year}${month}${day}T${hours}${minutes}${seconds}`;
+function renderOpened() {
+    const links = [...$('googleLinks').querySelectorAll('a')];
+    links.forEach(a => a.classList.toggle('opened', openedLinks.has(a.href)));
+    const left = links.filter(a => !openedLinks.has(a.href)).length;
+    $('openTabsBtn').textContent = left === links.length ? `Open ${plural(left, 'Google Calendar tab')}`
+        : left ? `Open the other ${plural(left, 'tab')}`
+        : `Open all ${plural(links.length, 'tab')} again`;
 }
 
-function parseScheduleForGoogleURL(course) {
-    const events = [];
-    const schedule = course.classSchedule;
-    
-    if (!schedule) return events;
-    
-    // Handle both old and new formats
-    const separator = schedule.includes('\n') ? '\n' : ',';
-    const dayMatches = schedule.split(separator);
-    
-    dayMatches.forEach(daySchedule => {
-        const match = daySchedule.match(/(\w+)\(([^)]+)\)/);
-        if (match) {
-            const [, dayName, timeRoom] = match;
-            const timeMatch = timeRoom.match(/(\d{1,2}:\d{2} [AP]M)-(\d{1,2}:\d{2} [AP]M)/);
-            
-            if (timeMatch) {
-                const [, startTime, endTime] = timeMatch;
-                const url = createGoogleCalendarURL(course, dayName, startTime, endTime);
-                events.push(url);
-            }
-        }
-    });
-    
-    return events;
-}
-function createGoogleCalendarURL(course, dayName, startTime, endTime) {
-    const eventTypeSuffix = course.eventType === 'lab' ? '_Lab' : 
-                           course.eventType === 'exam' ? '_Exam' : '';
-
-    const title = `${course.editableCourseName}${eventTypeSuffix} (${course.editableRoomNumber})`;
-
-    // Clean description without reminder text
-    const details = `Course: ${course.editableCourseTitle}\nInstructor: ${course.editableFacultyName}\nEmail: ${course.editableInstructorEmail}\nRoom: ${course.editableRoomNumber}`;
-    // Use the static address as requested
-    const location = 'BRAC University, Kha 224, Bir Uttam Rafiqul Islam Ave, Dhaka 1212';
-
-    // Get next occurrence of this day
-    const dayNumber = getDayNumber(dayName);
-    const today = new Date();
-    const nextOccurrence = getNextDayOccurrence(today, dayNumber);
-
-    // Set start and end times
-    const startDateTime = new Date(nextOccurrence);
-    const endDateTime = new Date(nextOccurrence);
-
-    startDateTime.setHours(...parseTime(startTime));
-    endDateTime.setHours(...parseTime(endTime));
-
-    const startFormatted = formatDateForGoogle(startDateTime);
-    const endFormatted = formatDateForGoogle(endDateTime);
-
-    // Get notification time for the reminder parameter
-    const notificationMinutes = getNotificationTime();
-
-    const params = new URLSearchParams({
-        action: 'TEMPLATE',
-        text: title,
-        dates: `${startFormatted}/${endFormatted}`,
-        details: details,
-        location: location,
-        recur: 'RRULE:FREQ=WEEKLY;COUNT=15'
-    });
-
-    // Note: Google Calendar URL templates don't reliably support custom reminder times
-    // Users will need to set reminders manually after import
-
-    return `https://calendar.google.com/calendar/render?${params.toString()}`;
-}
-
-function copyCalendarText() {
-    if (selectedCourses.length === 0) {
-        showNotification('No courses selected to copy.', 'error');
-        return;
-    }
-    
-    let scheduleText = "📅 BRACU Class Schedule\\n\\n";
-    
-    selectedCourses.forEach((course, index) => {
-        scheduleText += `${index + 1}. ${course.editableCourseName}\\n`;
-        scheduleText += `   Title: ${course.editableCourseTitle}\\n`;
-        scheduleText += `   Instructor: ${course.editableFacultyName}\\n`;
-        scheduleText += `   Room: ${course.editableRoomNumber}\\n`;
-        scheduleText += `   Schedule: ${parseSchedule(course.classSchedule)}\\n`;
-        scheduleText += `   Type: ${course.eventType.charAt(0).toUpperCase() + course.eventType.slice(1)}\\n\\n`;
-    });
-    
-    // Copy to clipboard
-    navigator.clipboard.writeText(scheduleText).then(() => {
-        showNotification('Schedule copied to clipboard!', 'success');
-    }).catch(err => {
-        console.error('Failed to copy: ', err);
-        // Fallback: create a text area and select it
-        const textArea = document.createElement('textarea');
-        textArea.value = scheduleText;
-        document.body.appendChild(textArea);
-        textArea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textArea);
-        showNotification('Schedule copied to clipboard!', 'success');
-    });
-}
-
-function downloadICSFile(content, filename) {
-    const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
+function saveFile(blob, name) {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = filename;
-    document.body.appendChild(link);
+    link.download = name;
     link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(link.href);
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
 
-function formatDateForICS(date) {
-    return date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+function downloadICS() {
+    saveFile(new Blob([buildICS(allEvents())], { type: 'text/calendar;charset=utf-8' }), 'BRACU_Schedule.ics');
+    $('importHelp').open = true;
+    $('exportStatus').textContent = 'File downloaded. Import it using the steps above.';
 }
 
-function formatDateForGoogle(date) {
-    return date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-}
-
-function showImportInstructions() {
-    const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50';
-    modal.innerHTML = `
-        <div class="bg-white rounded-lg shadow-xl max-w-lg w-full p-6">
-            <h3 class="text-lg font-bold text-gray-900 mb-4">
-                <i class="fas fa-info-circle text-blue-600 mr-2"></i>How to Import Your Schedule
-            </h3>
-            
-            <div class="space-y-4 text-sm text-gray-700">
-                
-                <div>
-                    <h4 class="font-semibold text-gray-900 mb-2">💻 Google Calendar:</h4>
-                    <ol class="list-decimal list-inside space-y-1 ml-4">
-                        <li>Go to calendar.google.com</li>
-                        <li>Click the gear icon → Settings</li>
-                        <li>Click "Import & export" in the left sidebar</li>
-                        <li>Select the downloaded .ics file</li>
-                    </ol>
-                </div>
-                
-                <div>
-                    <h4 class="font-semibold text-gray-900 mb-2">📧 Outlook:</h4>
-                    <ol class="list-decimal list-inside space-y-1 ml-4">
-                        <li>Open Outlook</li>
-                        <li>Go to File → Open & Export → Import/Export</li>
-                        <li>Choose "Import an iCalendar (.ics) file"</li>
-                        <li>Select your downloaded file</li>
-                    </ol>
-                </div>
-                
-                <div>
-                    <h4 class="font-semibold text-gray-900 mb-2">🍎 Apple Calendar:</h4>
-                    <ol class="list-decimal list-inside space-y-1 ml-4">
-                        <li>Double-click the downloaded .ics file</li>
-                        <li>Or drag and drop it into Calendar app</li>
-                    </ol>
-                </div>
-            </div>
-            
-            <button onclick="closeModalAndRemove(this)" 
-                    class="w-full mt-6 bg-blue-600 text-white py-2 px-4 rounded-lg hover:bg-blue-700 transition-colors">
-                Got it!
-            </button>
-        </div>
-    `;
-    
-    document.body.appendChild(modal);
-}
-
-function getDayNumber(dayName) {
-    const days = {
-        'sunday': 0, 'monday': 1, 'tuesday': 2, 'wednesday': 3,
-        'thursday': 4, 'friday': 5, 'saturday': 6
-    };
-    return days[dayName.toLowerCase()] || 0;
-}
-
-function getNextDayOccurrence(date, dayNumber) {
-    const today = new Date(date);
-    const currentDay = today.getDay();
-    const daysUntilTarget = (dayNumber - currentDay + 7) % 7;
-    const targetDate = new Date(today);
-    targetDate.setDate(today.getDate() + (daysUntilTarget || 7));
-    return targetDate;
-}
-
-function parseTime(timeString) {
-    const [time, meridiem] = timeString.split(' ');
-    const [hours, minutes] = time.split(':').map(Number);
-    
-    let hour24 = hours;
-    if (meridiem === 'PM' && hours !== 12) {
-        hour24 += 12;
-    } else if (meridiem === 'AM' && hours === 12) {
-        hour24 = 0;
-    }
-    
-    return [hour24, minutes, 0, 0];
-}
-
-// Helper function to get selected notification time
-function getNotificationTime() {
-    // Get global notification time
-    const globalSelector = document.getElementById('globalNotificationTime');
-    return globalSelector ? parseInt(globalSelector.value) : 10; // Default to 10 minutes
-}
-
-// Helper function to format notification time text
-function getNotificationTimeText(minutes) {
-    if (minutes === 0) return 'at event time';
-    if (minutes < 60) return `${minutes} minute${minutes > 1 ? 's' : ''}`;
-    if (minutes < 1440) return `${Math.floor(minutes / 60)} hour${Math.floor(minutes / 60) > 1 ? 's' : ''}`;
-    return `${Math.floor(minutes / 1440)} day${Math.floor(minutes / 1440) > 1 ? 's' : ''}`;
-}
-
-// Utility functions
-function closeModalAndRemove(element) {
-    document.body.removeChild(element.closest('.fixed'));
-}
-
-function showLoading() {
-    const loadingState = document.getElementById('loadingState');
-    const initialState = document.getElementById('initialState');
-    const courseSelection = document.getElementById('courseSelection');
-    
-    if (loadingState) loadingState.classList.remove('hidden');
-    if (initialState) initialState.classList.add('hidden');
-    if (courseSelection) courseSelection.classList.add('hidden');
-}
-
-function showInitialState() {
-    const loadingState = document.getElementById('loadingState');
-    const initialState = document.getElementById('initialState');
-    const courseSelection = document.getElementById('courseSelection');
-    
-    if (loadingState) loadingState.classList.add('hidden');
-    if (initialState) initialState.classList.remove('hidden');
-    if (courseSelection) courseSelection.classList.add('hidden');
-    
-    // Show appropriate loading state elements
-    const autoLoadingIndicator = document.getElementById('autoLoadingIndicator');
-    const manualLoadBtn = document.getElementById('manualLoadBtn');
-    
-    if (autoLoadingIndicator) autoLoadingIndicator.classList.remove('hidden');
-    if (manualLoadBtn) manualLoadBtn.classList.add('hidden');
-}
-
-function showInitialStateReady() {
-    // Show initial state with manual reload option (after auto-load completes)
-    const autoLoadingIndicator = document.getElementById('autoLoadingIndicator');
-    const manualLoadBtn = document.getElementById('manualLoadBtn');
-    
-    if (autoLoadingIndicator) autoLoadingIndicator.classList.add('hidden');
-    if (manualLoadBtn) manualLoadBtn.classList.remove('hidden');
-}
-
-function showCourseSelection() {
-    const loadingState = document.getElementById('loadingState');
-    const initialState = document.getElementById('initialState');
-    const courseSelection = document.getElementById('courseSelection');
-    
-    if (loadingState) loadingState.classList.add('hidden');
-    if (initialState) initialState.classList.add('hidden');
-    if (courseSelection) courseSelection.classList.remove('hidden');
-}
-
-function showNotification(message, type = 'info') {
-    // Prevent showing notifications if the page is not visible or not ready
-    if (document.hidden || !isAppInitialized) {
-        return;
-    }
-    
-    const notification = document.createElement('div');
-    const isMobile = window.innerWidth < 640;
-    
-    notification.className = `fixed z-50 p-3 sm:p-4 rounded-lg text-white text-sm sm:text-base transition-all duration-300 transform translate-y-0 ${
-        isMobile ? 'top-4 left-3 right-3' : 'top-4 right-4'
-    } ${type === 'success' ? 'bg-green-600' : 
-        type === 'error' ? 'bg-red-600' : 'bg-blue-600'
-    }`;
-    
-    notification.innerHTML = `
-        <div class="flex items-center justify-between">
-            <span class="break-words">${message}</span>
-            <button onclick="this.parentElement.parentElement.remove()" class="ml-2 text-white opacity-70 hover:opacity-100 shrink-0">
-                <i class="fas fa-times"></i>
-            </button>
-        </div>
-    `;
-    
-    // Add with animation
-    notification.style.transform = 'translateY(-100%)';
-    document.body.appendChild(notification);
-    
-    // Trigger animation
-    setTimeout(() => {
-        notification.style.transform = 'translateY(0)';
-    }, 10);
-    
-    // Auto remove after timeout
-    const timeout = type === 'error' ? 5000 : (isMobile ? 4000 : 3000);
-    setTimeout(() => {
-        if (notification.parentElement) {
-            notification.style.transform = 'translateY(-100%)';
-            setTimeout(() => {
-                if (notification.parentElement) {
-                    notification.remove();
-                }
-            }, 300);
+// Browsers allow one new tab per click unless the user allows pop-ups for this site,
+// so blocked events are reported and stay available as links.
+function openGoogleTabs() {
+    const links = [...$('googleLinks').querySelectorAll('a')];
+    const unopened = links.filter(a => !openedLinks.has(a.href));
+    const targets = unopened.length ? unopened : links;
+    let blocked = 0;
+    targets.forEach(link => {
+        const tab = window.open(link.href, '_blank');
+        if (!tab) {
+            blocked++;
+            return;
         }
-    }, timeout);
-}
-
-// Local Storage functions
-function saveToLocalStorage() {
-    try {
-        localStorage.setItem('selectedCourses', JSON.stringify(selectedCourses));
-    } catch (error) {
-        console.error('Error saving to localStorage:', error);
-    }
-}
-
-function loadFromLocalStorage() {
-    try {
-        const savedCourses = localStorage.getItem('selectedCourses');
-        const savedData = localStorage.getItem('courseData');
-        
-        if (savedCourses) {
-            selectedCourses = JSON.parse(savedCourses);
-            updateSelectedCoursesDisplay();
-        }
-        
-        if (savedData) {
-            // Check if cached data is recent (less than 1 hour old)
-            const cacheTimestamp = localStorage.getItem('courseDataTimestamp');
-            const oneHourAgo = Date.now() - (60 * 60 * 1000);
-            
-            if (cacheTimestamp && parseInt(cacheTimestamp) > oneHourAgo) {
-                // Use cached data if it's recent
-                courseData = JSON.parse(savedData);
-                populateFilters();
-                showCourseSelection();
-                displayCourses();
-            } else {
-                // Cache is old, fetch fresh data
-                loadCourseData();
-            }
-        } else {
-            // No cached data, automatically load fresh data
-            loadCourseData();
-        }
-    } catch (error) {
-        console.error('Error loading from localStorage:', error);
-        // If there's an error with cached data, fall back to loading fresh data
-        loadCourseData();
-    }
-}
-
-// Helper function to extract schedule days for caching
-function extractScheduleDays(schedule) {
-    if (!schedule) return [];
-    
-    const separator = schedule.includes('\n') ? '\n' : ',';
-    const dayMatches = schedule.split(separator);
-    const days = [];
-    
-    dayMatches.forEach(daySchedule => {
-        const match = daySchedule.match(/(\w+)\(/);
-        if (match) {
-            const dayName = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
-            if (!days.includes(dayName)) {
-                days.push(dayName);
-            }
-        }
+        tab.opener = null;
+        openedLinks.add(link.href);
     });
-    
-    return days;
+    renderOpened();
+    const opened = targets.length - blocked;
+    $('tabStatus').hidden = false;
+    $('tabStatus').textContent = blocked
+        ? `Opened ${opened}. Your browser blocked ${blocked}. Allow pop-ups for this site and press the button again, or use the links below.`
+        : `Opened ${plural(opened, 'tab')}. Press Save in each one.`;
 }
+
+async function copyText() {
+    const text = buildText(currentCourses());
+    let copied = true;
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch {
+        // The clipboard API is missing on plain http pages. The field must sit inside the open dialog to be selectable.
+        const field = document.createElement('textarea');
+        field.value = text;
+        $('exportDialog').append(field);
+        field.select();
+        copied = document.execCommand('copy');
+        field.remove();
+        $('copyBtn').focus();
+    }
+    $('exportStatus').textContent = copied ? 'Routine copied.' : 'Your browser blocked copying. Allow clipboard access and try again.';
+}
+
+// ---------- Image ----------
+
+// The image has its own fixed size, so a phone saves the same readable week as a laptop.
+function drawRoutine(courses) {
+    const WIDTH = 1200, EDGE = 40, TIMES = 84, HOUR = 66, EXAM_COLUMNS = 6, EXAM_HEIGHT = 76;
+    const { blocks, days, from, to, slots } = weekLayout(courses.map(course => ({ course, ghost: false })));
+    const rows = examRows(courses);
+    const clashes = findClashes(courses);
+    const untimed = courses.filter(c => c.meetings.length === 0).map(c => c.name);
+    const notes = [untimed.length && `No class time listed for ${untimed.join(', ')}.`, noExamNote(courses)].filter(Boolean);
+    const left = EDGE + TIMES;
+    const weekTop = 132;
+    const y = minutes => weekTop + (minutes - from) / 60 * HOUR;
+    const examTop = y(to) + 28;
+    const examHeights = rows.map(([, list]) => Math.ceil(list.length / EXAM_COLUMNS) * EXAM_HEIGHT + 16);
+    const noteTop = examTop + examHeights.reduce((sum, h) => sum + h, 0);
+    const height = Math.ceil(noteTop + notes.length * 32 + EDGE - 16);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = WIDTH * 2;
+    canvas.height = height * 2;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(2, 2);
+    ctx.textBaseline = 'top';
+    const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const chalk = course => getComputedStyle(document.querySelector(`#picks .ink-${course.pick.color}`)).backgroundColor;
+
+    // Shrinks a little to fit, then cuts with an ellipsis.
+    const write = (text, x, top, size, { weight = 400, color = '#fff', width = Infinity, stretch = 'condensed' } = {}) => {
+        const setSize = () => { ctx.font = `${weight} ${stretch} ${size}px "Anek Latin", "Helvetica Neue", Arial, sans-serif`; };
+        setSize();
+        while (ctx.measureText(text).width > width && size > 12) {
+            size--;
+            setSize();
+        }
+        if (ctx.measureText(text).width > width) {
+            const letters = [...text];
+            while (letters.length && ctx.measureText(`${letters.join('')}…`).width > width) letters.pop();
+            text = `${letters.join('')}…`;
+        }
+        ctx.fillStyle = color;
+        ctx.fillText(text, x, top);
+        return ctx.measureText(text).width;
+    };
+    const tile = (course, clashing, x, top, width, tileHeight, lines) => {
+        ctx.beginPath();
+        // Safari before 16 has no roundRect.
+        if (ctx.roundRect) ctx.roundRect(x + 1.5, top + 1.5, width - 3, tileHeight - 3, 6);
+        else ctx.rect(x + 1.5, top + 1.5, width - 3, tileHeight - 3);
+        ctx.fillStyle = chalk(course);
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        if (clashing) {
+            ctx.lineWidth = 7;
+            ctx.strokeStyle = css('--alarm');
+            ctx.stroke();
+        }
+        const pad = width < 100 ? 7 : 11;
+        let lineTop = top + 10;
+        [course.name, ...lines].forEach((line, i) => {
+            write(line, x + pad, lineTop, i ? 16 : 20, { weight: i ? 500 : 700, color: css('--ink'), width: width - pad * 2 });
+            lineTop += i ? 19 : 23;
+        });
+        ctx.restore();
+    };
+
+    ctx.fillStyle = css('--board');
+    ctx.fillRect(0, 0, WIDTH, height);
+    // The semester is known only while every section is in the current list.
+    const title = courses.some(c => c.missing) ? 'Class routine' : `Class routine, ${semesterName()}`;
+    const titleWidth = write(title, EDGE, 34, 34, { weight: 700, stretch: 'normal' });
+    write($('routineTotals').textContent, EDGE + titleWidth + 20, 45, 20, { color: css('--board-soft'), stretch: 'normal' });
+
+    const dayWidth = (WIDTH - EDGE - left) / days.length;
+    days.forEach((day, i) => write(DAY_LABELS[day], left + i * dayWidth + 4, weekTop - 30, 20, { weight: 600 }));
+    slots.forEach(slot => {
+        ctx.fillStyle = css('--board-line');
+        ctx.fillRect(EDGE, y(slot), WIDTH - EDGE * 2, 1);
+        write(clock(slot), EDGE, y(slot) + 5, 17, { color: css('--board-soft') });
+    });
+    days.forEach((day, i) => placeInLanes(blocks.filter(b => b.day === day)).forEach(b => {
+        const width = dayWidth / b.lanes;
+        tile(b.course, b.lanes > 1, left + i * dayWidth + b.lane * width, y(b.from), width, y(b.to) - y(b.from),
+            // Narrow clash tiles drop AM and PM, which the time column already shows.
+            [b.course.room || 'No room yet', b.lanes > 1 ? formatRange(b.start, b.end).replace(/ [AP]M/g, '') : formatRange(b.start, b.end)]);
+    }));
+
+    const examWidth = (WIDTH - EDGE - left) / EXAM_COLUMNS;
+    rows.forEach(([name, list], r) => {
+        const top = examTop + examHeights.slice(0, r).reduce((sum, h) => sum + h, 0);
+        write(name, EDGE, top + 10, 19, { weight: 600 });
+        list.forEach((e, i) => tile(e.course, clashes.some(c => c.exams?.includes(e.exam)),
+            left + i % EXAM_COLUMNS * examWidth, top + Math.floor(i / EXAM_COLUMNS) * EXAM_HEIGHT, examWidth, EXAM_HEIGHT,
+            [shortDate(e.date), formatRange(e.start, e.end)]));
+    });
+    notes.forEach((note, i) => write(note, EDGE, noteTop + i * 32, 18, { width: WIDTH - EDGE * 2, stretch: 'normal' }));
+    return canvas;
+}
+
+async function downloadImage() {
+    try {
+        // A canvas does not wait for the web font. Without it the fallback font is still readable.
+        await document.fonts.load('700 20px "Anek Latin"').catch(() => {});
+        const blob = await new Promise(done => drawRoutine(currentCourses()).toBlob(done, 'image/png'));
+        if (!blob) throw new Error('The browser returned no image');
+        saveFile(blob, 'BRACU_Routine.png');
+        showToast('Image downloaded');
+    } catch (error) {
+        console.error(error);
+        showToast('Could not make the image. Take a screenshot, or print the page instead.');
+    }
+}
+
+// ---------- Toast ----------
+
+function showToast(message, undo) {
+    clearTimeout(toastTimer);
+    $('toast').textContent = message;
+    if (undo) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Undo';
+        button.addEventListener('click', undo);
+        $('toast').append(button);
+    }
+    $('toast').classList.add('visible');
+    const delay = undo ? 8000 : 4000;
+    const hide = () => {
+        // Do not pull the Undo button away from someone who is on it.
+        if ($('toast').matches(':hover, :focus-within')) toastTimer = setTimeout(hide, 1000);
+        else hideToast();
+    };
+    toastTimer = setTimeout(hide, delay);
+}
+
+function hideToast() {
+    clearTimeout(toastTimer);
+    $('toast').classList.remove('visible');
+    $('toast').textContent = '';
+}
+
+// ---------- Events ----------
+
+function onSearchChange() {
+    resultLimit = PAGE_SIZE;
+    previewId = null;
+    renderResults(currentCourses());
+}
+
+function setPreview(target) {
+    const id = target?.closest?.('[data-preview]')?.dataset.preview || null;
+    if (id === previewId) return;
+    previewId = id;
+    renderWeek(currentCourses());
+}
+
+$('courseSearch').addEventListener('input', onSearchChange);
+['sectionFilter', 'dayFilter', 'hideFull', 'hideClash'].forEach(id => $(id).addEventListener('change', onSearchChange));
+
+$('searchResults').addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.id === 'moreBtn') {
+        const firstNew = resultLimit;
+        resultLimit += PAGE_SIZE;
+        renderResults(currentCourses());
+        $('searchResults').querySelectorAll('.section-row > button')[firstNew]?.focus();
+    } else if (button.dataset.add) {
+        addSection(button.dataset.add, button.dataset.kinds.split(' '));
+    } else if (button.dataset.drop) {
+        const id = button.dataset.drop;
+        changePicks(() => { picks = picks.filter(p => p.id !== id); }, `Removed ${sectionsById.get(id).code}`);
+    }
+});
+$('searchResults').addEventListener('mouseover', event => setPreview(event.target));
+$('searchResults').addEventListener('mouseleave', () => setPreview(null));
+$('searchResults').addEventListener('focusin', event => setPreview(event.target));
+$('searchResults').addEventListener('focusout', event => setPreview(event.relatedTarget));
+
+$('picks').addEventListener('click', event => {
+    const { edit, remove, seen } = event.target.closest('button')?.dataset || {};
+    if (edit) openEdit(Number(edit));
+    if (remove) {
+        const name = currentCourses()[remove].name;
+        changePicks(() => { picks.splice(Number(remove), 1); }, `Removed ${name}`);
+        ($(`remove-${Math.min(Number(remove), picks.length - 1)}`) || $('courseSearch')).focus();
+    }
+    if (seen) {
+        picks[seen].snap = sectionsById.get(picks[seen].id);
+        render();
+        savePicks('Change noted');
+        $(`edit-${seen}`).focus();
+    }
+});
+
+$('clearBtn').addEventListener('click', () => {
+    ['courseSearch', 'sectionFilter', 'dayFilter'].forEach(id => { $(id).value = ''; });
+    onSearchChange();
+    $('courseSearch').focus();
+});
+
+$('refreshBtn').addEventListener('click', refreshSections);
+$('resetBtn').addEventListener('click', () => {
+    if (!confirm('Remove all courses and your edits?')) return;
+    changePicks(() => { picks = []; }, 'All courses removed');
+    $('courseSearch').focus();
+});
+
+$('imageBtn').addEventListener('click', downloadImage);
+$('exportBtn').addEventListener('click', openExport);
+$('barExportBtn').addEventListener('click', openExport);
+$('downloadBtn').addEventListener('click', downloadICS);
+$('openTabsBtn').addEventListener('click', openGoogleTabs);
+$('googleLinks').addEventListener('click', event => {
+    const link = event.target.closest('a');
+    if (!link) return;
+    openedLinks.add(link.href);
+    renderOpened();
+});
+$('copyBtn').addEventListener('click', copyText);
+$('editForm').addEventListener('submit', saveEdit);
+
+// Close on a backdrop click, but not on the dialog's own padding or a text selection dragged outside.
+document.querySelectorAll('dialog').forEach(dialog => {
+    const isOutside = ({ target, clientX, clientY }) => {
+        const box = dialog.getBoundingClientRect();
+        return target === dialog && (clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom);
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', event => { pressedOutside = isOutside(event); });
+    dialog.addEventListener('click', event => {
+        if (event.target.closest('[data-close]') || (pressedOutside && isOutside(event))) dialog.close();
+    });
+});
+
+// Another tab changed the routine. Follow it, or the next save here would overwrite it.
+window.addEventListener('storage', event => {
+    if (event.key !== 'r2c.picks' && event.key !== null) return;
+    picks = readPicks(readStore('r2c.picks'));
+    hideToast();
+    render();
+    if ($('exportDialog').open) renderExport();
+});
+
+// A tab left open for hours would keep showing old seats.
+function refreshIfStale() {
+    if (!document.hidden && !$('refreshBtn').disabled && Date.now() - fetchedAt > 10 * 60 * 1000) refreshSections();
+}
+document.addEventListener('visibilitychange', refreshIfStale);
+window.addEventListener('online', refreshIfStale);
+
+// ---------- Start ----------
+
+picks = readPicks(readStore('r2c.picks'));
+const saved = readStore('r2c.sections');
+if (Array.isArray(saved?.sections) && saved.sections.length && saved.sections.every(s => s?.id && s.code && s.title && s.section !== undefined && Array.isArray(s.meetings))) useSections(saved.sections, saved.fetchedAt);
+render();
+refreshSections();
