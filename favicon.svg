@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A calendar page. Its class blocks form the 2 in Routine2Calendar. -->
+  <rect y="6" width="64" height="58" rx="12" fill="#1d4d3e"/>
+  <path d="M20 3v7M44 3v7" stroke="#6f9a8a" stroke-width="6" stroke-linecap="round"/>
+  <rect x="14" y="17" width="23" height="10" rx="2" fill="#ffe27a"/>
+  <rect x="39" y="17" width="11" height="15" rx="2" fill="#ffb3c1"/>
+  <rect x="14" y="34" width="36" height="9" rx="2" fill="#a9d9ff"/>
+  <rect x="14" y="45" width="11" height="13" rx="2" fill="#d4ee8e"/>
+  <rect x="27" y="48" width="23" height="10" rx="2" fill="#ffc08a"/>
+</svg>
