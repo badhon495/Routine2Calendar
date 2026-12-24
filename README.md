@@ -1,38 +1,53 @@
+<div align="center">
+
+<img src="favicon.svg" alt="" width="88">
+
 # Routine2Calendar
+
+![HTML5](https://img.shields.io/badge/HTML5-E34F26?style=flat-square&logo=html5&logoColor=white)
+![CSS3](https://img.shields.io/badge/CSS3-1572B6?style=flat-square&logo=css&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-ES6+-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 
 Plan your BRAC University class routine and put the whole semester in your calendar.
 
-**[Open the site](https://badhon495.github.io/Routine2Calendar/)**
+[Live site](https://badhon495.github.io/Routine2Calendar/) · [Screenshots](#screenshots) · [Features](#features) · [Run it locally](#run-it-locally)
+
+</div>
 
 ![A weekly routine with four courses, next to the search results for CSE230](screenshots/routine.png)
 
+## Screenshots
+
+The export window, and the routine on a phone:
+
+<p>
+  <img src="screenshots/export.png" alt="The export window, with the calendar file button and a list of Google Calendar links" width="70%">
+  <img src="screenshots/phone.png" alt="The same routine on a phone" width="20%">
+</p>
+
 ## Features
 
-**Plan your routine**
+### Plan your routine
 
-- Search by course code or title, and filter by section or day.
-- See each section's class time, room, faculty, seats and exam dates before you add it.
-- See class and exam clashes, or hide every section that clashes with your routine.
-- Add the class and lab together, or only one of them.
-- Switch to another section of the same course in one click, and undo any change.
-- Change a course's name, title, room, faculty or reminder.
+- **Search** by course code or title, and filter by section or day.
+- **See it all before you add it:** class time, room, faculty, seats and exam dates.
+- **Clashes:** see class and exam clashes, or hide every section that clashes with your routine.
+- **Labs:** add the class and lab together, or only one of them.
+- **Switch sections** of the same course in one click, and undo any change.
+- **Edit** a course's name, title, room, faculty or reminder.
 
-**Take it with you**
+### Take it with you
 
-- Download one calendar file (`.ics`) for Google Calendar, Outlook or Apple Calendar. It has every class, lab, midterm and final, with reminders.
-- Or open each event in its own Google Calendar tab and save them one by one.
-- Download the routine as an image.
-- Copy the routine as text, or print it.
+- **One calendar file** (`.ics`) for Google Calendar, Outlook or Apple Calendar. It has the listed classes, labs, midterms and finals, with reminders.
+- **Google Calendar tabs:** or open each event in its own tab and save them one by one.
+- **Image:** download the routine as a picture.
+- **Text and print:** copy the routine as text, or print it.
 
-**Keep it up to date**
+### Keep it up to date
 
-- Your courses are saved in your browser. There is no account.
-- If the university changes a time, room, faculty or exam date, the site tells you what changed.
-- After the first visit, the last downloaded course list is still there if the course server is down.
-
-| Export | Phone |
-|---|---|
-| <img src="screenshots/export.png" alt="The export window, with the calendar file button and a list of Google Calendar links" width="600"> | <img src="screenshots/phone.png" alt="The same routine on a phone" width="240"> |
+- **No account.** Your courses are saved in your browser.
+- **Changes are pointed out.** If the university changes a time, room, faculty or exam date, the site tells you what changed.
+- **Works when the course server is down.** After the first visit, the last downloaded course list is still there.
 
 ## Run it locally
 
@@ -72,6 +87,7 @@ node --test
 | `script.js` | Search, the weekly routine, editing, export and the image |
 | `calendar.js` | Reads the course list, finds clashes and builds calendar events |
 | `calendar.test.js` | Tests for `calendar.js` |
+| `favicon.svg` | The logo |
 | `fonts/` | The Anek Latin font and its license |
 
 If you change `styles.css`, `script.js` or `calendar.js`, raise the `?v=` number for them in `index.html`, so visitors do not keep an old copy.
@@ -83,14 +99,22 @@ If you change `styles.css`, `script.js` or `calendar.js`, raise the `?v=` number
 - Google Calendar tabs use your own default reminder. Only the calendar file carries the reminders you set here.
 - If your browser blocks the Google Calendar tabs, allow pop-ups for the site, or use the link for each event.
 
+## Special Thanks
+
+- **eniamza**: For providing the course data API
+
 ## Contributing
 
-Pull requests are welcome. Please run the tests first.
-
-## Credits
-
-Course data comes from eniamza's course list. This is not an official BRAC University site.
+Contributions are welcome! Please run the tests, then feel free to submit a Pull Request.
 
 ## License
 
-The code is under the [MIT License](LICENSE). The Anek Latin font is under the [SIL Open Font License](fonts/OFL.txt).
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details. The Anek Latin font in `fonts/` is licensed under the [SIL Open Font License](fonts/OFL.txt).
+
+This is not an official BRAC University site.
+
+---
+
+<div align="center">
+  <p>⭐ Star this repo if you found it helpful!</p>
+</div>
